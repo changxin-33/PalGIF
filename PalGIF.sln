@@ -1,0 +1,22 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 16
+VisualStudioVersion = 16.0.28729.10
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PalGIF", "src\PalGIF.csproj", "{A991095C-F644-426C-AE61-3525DCBD6B05}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|x86 = Debug|x86
+		Release|x86 = Release|x86
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{A991095C-F644-426C-AE61-3525DCBD6B05}.Debug|x86.ActiveCfg = Debug|x86
+		{A991095C-F644-426C-AE61-3525DCBD6B05}.Debug|x86.Build.0 = Debug|x86
+		{A991095C-F644-426C-AE61-3525DCBD6B05}.Release|x86.ActiveCfg = Release|x86
+		{A991095C-F644-426C-AE61-3525DCBD6B05}.Release|x86.Build.0 = Release|x86
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+EndGlobal

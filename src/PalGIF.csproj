@@ -1,0 +1,58 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Platforms>x86</Platforms>
+    <PlatformTarget>x86</PlatformTarget>
+    <RootNamespace>PalGIF</RootNamespace>
+    <StartupObject>PalGIF.Program</StartupObject>
+    <ApplicationIcon>Assets\PalGIF.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>1.0.0</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Description>GIF截图工具</Description>
+    <PublishDir>$(MSBuildProjectDirectory)\..\publish\</PublishDir>
+    <DisableFody Condition="'$(Configuration)' != 'Release'">true</DisableFody>
+    <FodyGenerateXsd>false</FodyGenerateXsd>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <GenerateSupportedRuntime>false</GenerateSupportedRuntime>
+    <!-- Costura resolves the embedded dependencies in the single-file Release build. -->
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Fody" Version="6.9.2" PrivateAssets="all" />
+    <PackageReference Include="Costura.Fody" Version="6.0.0" PrivateAssets="all" />
+    <PackageReference Include="SharpDX.MediaFoundation" Version="4.2.0" />
+    <PackageReference Include="Microsoft.Windows.SDK.Contracts" Version="10.0.19041.1" PrivateAssets="all" />
+    <PackageReference Include="KGySoft.Drawing" Version="10.1.0" />
+    <PackageReference Include="Microsoft.AspNetCore.Hosting" Version="2.3.15" />
+    <PackageReference Include="Microsoft.AspNetCore.Server.Kestrel" Version="2.3.15" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\ChilletFaceContours.xml" LogicalName="PalGIF.Assets.ChilletFaceContours.xml" />
+    <EmbeddedResource Include="Assets\GitHubMark.png" LogicalName="PalGIF.UI.GitHubMark.png" />
+    <EmbeddedResource Include="Properties\Resources.resources" LogicalName="PalGIF.Properties.Resources.resources" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Update="UI\MainForm.cs;UI\HelpDialog.cs;UI\RegionSelectionForm.cs" SubType="Form" />
+    <Compile Update="UI\MainForm.Designer.cs" DependentUpon="MainForm.cs" />
+    <Compile Update="UI\HelpDialog.Designer.cs" DependentUpon="HelpDialog.cs" />
+    <Compile Update="UI\RegionSelectionForm.Designer.cs" DependentUpon="RegionSelectionForm.cs" />
+  </ItemGroup>
+  <!-- Costura embeds managed runtime assemblies. Incremental publishes also use the woven EXE. -->
+  <Target Name="ExcludeEmbeddedRuntimeAssemblies" AfterTargets="ComputeResolvedFilesToPublishList" Condition="'$(Configuration)' == 'Release' And '$(DisableFody)' != 'true'">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(ResolvedFileToPublish.AssetType)' == 'runtime' And '%(ResolvedFileToPublish.Extension)' == '.dll'" />
+    </ItemGroup>
+  </Target>
+</Project>

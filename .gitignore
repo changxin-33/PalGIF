@@ -1,0 +1,14 @@
+# Visual Studio and per-user settings
+.vs/
+*.suo
+*.user
+*.rsuser
+*.userosscache
+*.sln.docstates
+
+# .NET build output and the local single-file release
+[Bb]in/
+[Oo]bj/
+/publish/
+TestResults/
+*.binlog
