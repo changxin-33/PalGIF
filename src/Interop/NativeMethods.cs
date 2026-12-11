@@ -1,0 +1,140 @@
+﻿using System;
+using System.Drawing;
+using System.Runtime.InteropServices;
+
+namespace PalGIF.Interop
+{
+	public class NativeMethods
+	{
+		[DllImport("dwmapi.dll")]
+		internal static extern int DwmFlush();
+
+		internal static void SetWindowTransitionsDisabled(IntPtr window, bool disabled)
+		{
+			const int transitionsForcedDisabled = 3;
+			int value = disabled ? 1 : 0;
+			DwmSetWindowAttribute(window, transitionsForcedDisabled, ref value, sizeof(int));
+		}
+
+		[DllImport("dwmapi.dll")]
+		private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+
+		[DllImport("user32.dll")]
+		internal static extern bool IsWindowEnabled(IntPtr window);
+
+		[DllImport("user32.dll")]
+		internal static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
+
+		[DllImport("user32.dll")]
+		internal static extern bool UnregisterHotKey(IntPtr window, int id);
+
+		[DllImport("user32.dll")]
+		internal static extern IntPtr WindowFromPoint(System.Drawing.Point point);
+
+		[DllImport("user32.dll")]
+		internal static extern bool IsChild(IntPtr parent, IntPtr window);
+
+		[DllImport("user32.dll")]
+		public static extern bool SetCursorPos(int x, int y);
+
+		[DllImport("user32.dll")]
+		public static extern IntPtr GetDesktopWindow();
+
+		[DllImport("user32.dll")]
+		public static extern IntPtr ChildWindowFromPointEx(IntPtr pHwnd, NativeMethods.LPPOINT pt, uint uFlgs);
+
+		[DllImport("user32.dll")]
+		public static extern int SendMessage(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam);
+
+		[DllImport("user32.dll")]
+		public static extern bool ScreenToClient(IntPtr hWnd, ref NativeMethods.LPPOINT lpPoint);
+
+		[DllImport("user32.dll")]
+		public static extern bool GetWindowRect(IntPtr hWnd, out NativeMethods.LPRECT lpRect);
+
+		[DllImport("user32.dll")]
+		private static extern bool GetCursorInfo(ref PCURSORINFO info);
+
+		[DllImport("user32.dll")]
+		private static extern bool GetIconInfo(IntPtr icon, out IconInfo info);
+
+		[DllImport("user32.dll")]
+		private static extern bool DrawIconEx(IntPtr dc, int x, int y, IntPtr icon,
+			int width, int height, uint step, IntPtr brush, uint flags);
+
+		[DllImport("gdi32.dll")]
+		private static extern bool DeleteObject(IntPtr handle);
+
+		[StructLayout(LayoutKind.Sequential)]
+		private struct IconInfo
+		{
+			public int IsIcon;
+			public int HotspotX, HotspotY;
+			public IntPtr Mask, Color;
+		}
+
+		internal static void DrawScreenCursor(Graphics frame, Point origin)
+		{
+			const int cursorShowing = 1;
+			const uint drawNormal = 3;
+			var cursor = new PCURSORINFO { cbSize = Marshal.SizeOf(typeof(PCURSORINFO)) };
+			if (!GetCursorInfo(ref cursor) || cursor.flag != cursorShowing ||
+				!GetIconInfo(cursor.hCursor, out IconInfo icon))
+				return;
+			try
+			{
+				int x = cursor.ptScreenPos.X - origin.X - icon.HotspotX;
+				int y = cursor.ptScreenPos.Y - origin.Y - icon.HotspotY;
+				IntPtr dc = frame.GetHdc();
+				try { DrawIconEx(dc, x, y, cursor.hCursor, 0, 0, 0, IntPtr.Zero, drawNormal); }
+				finally { frame.ReleaseHdc(dc); }
+			}
+			finally
+			{
+				if (icon.Mask != IntPtr.Zero) DeleteObject(icon.Mask);
+				if (icon.Color != IntPtr.Zero) DeleteObject(icon.Color);
+			}
+		}
+
+		public NativeMethods()
+		{
+		}
+
+		public const int CWP_SKIPDISABLED = 2;
+
+		public const int CWP_SKIPINVISIBL = 1;
+
+		public const int CWP_All = 0;
+
+		public const uint WM_LBUTTONUP = 514U;
+
+		public struct LPPOINT
+		{
+			public int X;
+
+			public int Y;
+		}
+
+		public struct LPRECT
+		{
+			public int Left;
+
+			public int Top;
+
+			public int Right;
+
+			public int Bottom;
+		}
+
+		public struct PCURSORINFO
+		{
+			public int cbSize;
+
+			public int flag;
+
+			public IntPtr hCursor;
+
+			public NativeMethods.LPPOINT ptScreenPos;
+		}
+	}
+}
