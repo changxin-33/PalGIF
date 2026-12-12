@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.IO;
 using System.Runtime.InteropServices;
 using KGySoft.Drawing.Imaging;
 
@@ -16,12 +17,17 @@ namespace PalGIF.Recording
 		private readonly int[] displayed;
 		private int[] acceptedSource;
 		private int[] patchPixels = Array.Empty<int>();
+		private byte[] indices = Array.Empty<byte>(), alternativeIndices = Array.Empty<byte>();
 		private bool[] holes = Array.Empty<bool>();
 		private long frameStart; // GIF time, in hundredths of a second from the start.
+		private readonly Stream output;
 		public GifAnimation Gif { get; }
 
-		public GifRecording(Size size, int colorLimit = 256)
+		public GifRecording(Size size, int colorLimit = 256) : this(size, colorLimit, null) { }
+
+		internal GifRecording(Size size, int colorLimit, Stream output)
 		{
+			this.output = output;
 			if (colorLimit < 2 || colorLimit > 256) throw new ArgumentOutOfRangeException(nameof(colorLimit));
 			this.colorLimit = colorLimit;
 			temporalTolerance = colorLimit <= 32 ? 16 : colorLimit <= 64 ? 10 : colorLimit <= 128 ? 6 : 0;
@@ -37,11 +43,11 @@ namespace PalGIF.Recording
 			BitmapData data = sample.LockBits(this.canvas, ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
 			try
 			{
-				for (int y = 0; y < this.canvas.Height; y++)
-				{
-					Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), this.currentPixels,
-						y * this.canvas.Width, this.canvas.Width);
-				}
+				if (data.Stride == canvas.Width * sizeof(int))
+					Marshal.Copy(data.Scan0, currentPixels, 0, currentPixels.Length);
+				else
+					for (int y = 0; y < canvas.Height; y++)
+						Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), currentPixels, y * canvas.Width, canvas.Width);
 			}
 			finally
 			{
@@ -63,11 +69,11 @@ namespace PalGIF.Recording
 			bool hasHoles = CopyRawChanges(region, first);
 			// Prefer exact colors for any update that fits the selected palette, even
 			// when it is a small overlay on top of a previously quantized image.
-			var indexed = GifPatch.TryIndex(patchPixels, region.Size, colorLimit);
+			var indexed = GifPatch.TryIndex(patchPixels, region.Size, colorLimit, ref indices);
 			if (indexed == null && hasHoles)
 			{
 				FillBackground(region);
-				indexed = GifPatch.TryIndex(patchPixels, region.Size, colorLimit);
+				indexed = GifPatch.TryIndex(patchPixels, region.Size, colorLimit, ref indices);
 				if (indexed != null) hasHoles = false;
 				else RestoreHoles(region.Width * region.Height);
 			}
@@ -78,13 +84,10 @@ namespace PalGIF.Recording
 				{
 					region = PrepareReducedPatch(region, first, out hasHoles);
 					if (region.IsEmpty) return;
-					indexed = GifPatch.TryIndex(patchPixels, region.Size, colorLimit);
+					indexed = GifPatch.TryIndex(patchPixels, region.Size, colorLimit, ref indices);
 				}
 				if (indexed == null)
-				{
-					GifPatch.Quantize(patchPixels, region.Size, colorLimit);
-					indexed = GifPatch.TryIndex(patchPixels, region.Size, colorLimit);
-				}
+					indexed = GifPatch.Quantize(patchPixels, region.Size, colorLimit, indices);
 			}
 			else if (acceptedSource != null)
 			{
@@ -98,7 +101,7 @@ namespace PalGIF.Recording
 
 			using (indexed)
 			{
-				if (!first) FinishFrame(elapsedMilliseconds);
+				if (!first) WriteFrame(elapsedMilliseconds, false);
 				WritePatch(region, indexed, hasHoles, needsQuantization && temporalTolerance > 0);
 			}
 			for (int y = 0; y < region.Height; y++)
@@ -141,11 +144,11 @@ namespace PalGIF.Recording
 			if (hasHoles)
 			{
 				FillBackground(region);
-				alternative = GifPatch.TryIndex(patchPixels, region.Size, colorLimit);
+				alternative = GifPatch.TryIndex(patchPixels, region.Size, colorLimit, ref alternativeIndices);
 			}
 			bool tryRuns = allowRuns && hasHoles && alternative == null;
 			if (tryRuns && ExtendRuns(region))
-				alternative = GifPatch.TryIndex(patchPixels, region.Size, colorLimit);
+				alternative = GifPatch.TryIndex(patchPixels, region.Size, colorLimit, ref alternativeIndices);
 			using (alternative)
 			{
 				bool used = Gif.AddScreenRegion(indexed, alternative, region.Location);
@@ -247,11 +250,14 @@ namespace PalGIF.Recording
 				if (holes[i]) patchPixels[i] = 0;
 		}
 
-		public void FinishFrame(long elapsedMilliseconds)
+		public void FinishFrame(long elapsedMilliseconds) => WriteFrame(elapsedMilliseconds, true);
+
+		private void WriteFrame(long elapsedMilliseconds, bool complete)
 		{
 			// Round absolute timestamps so fractional centiseconds carry across frames.
 			long end = Math.Max(this.frameStart + 1, (elapsedMilliseconds + 5) / 10);
 			this.Gif.SetLastScreenFrameDuration(end - this.frameStart);
+			if (output != null) Gif.FlushScreenFrame(output, complete);
 			this.frameStart = end;
 		}
 

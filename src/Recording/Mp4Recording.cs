@@ -95,8 +95,11 @@ namespace PalGIF.Recording
 					var data = bitmap.LockBits(new Rectangle(Point.Empty, bitmap.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
 					try
 					{
-						for (int y = 0; y < bitmap.Height; y++)
-							Utilities.CopyMemory(IntPtr.Add(target, y * pitch), IntPtr.Add(data.Scan0, y * data.Stride), bitmap.Width * 4);
+						if (data.Stride == pitch && bitmap.Width == frameSize.Width)
+							Utilities.CopyMemory(target, data.Scan0, pitch * bitmap.Height);
+						else
+							for (int y = 0; y < bitmap.Height; y++)
+								Utilities.CopyMemory(IntPtr.Add(target, y * pitch), IntPtr.Add(data.Scan0, y * data.Stride), bitmap.Width * 4);
 					}
 					finally { bitmap.UnlockBits(data); }
 				}

@@ -21,15 +21,20 @@ namespace PalGIF.Automation
 		private const string SessionHeader = "Mcp-Session-Id";
 		private const string VersionHeader = "MCP-Protocol-Version";
 		private readonly Dictionary<string, Session> sessions = new Dictionary<string, Session>();
-		private readonly Func<string, JObject, CancellationToken, JObject> desktopCommand;
+		private readonly Func<string, JObject, CancellationToken, Task<JObject>> desktopCommand;
+		private readonly Action exportCompleted;
+		private readonly Action<bool> conversionChanged;
 		private readonly IWebHost host;
 		private readonly int port;
 		private bool stopping;
 
-		internal McpServer(int port, Func<string, JObject, CancellationToken, JObject> desktopCommand)
+		internal McpServer(int port, Func<string, JObject, CancellationToken, Task<JObject>> desktopCommand,
+			Action exportCompleted, Action<bool> conversionChanged)
 		{
 			this.port = port;
 			this.desktopCommand = desktopCommand;
+			this.exportCompleted = exportCompleted;
+			this.conversionChanged = conversionChanged;
 			host = new WebHostBuilder().UseKestrel(options =>
 			{
 				options.Listen(IPAddress.Loopback, port);
@@ -171,7 +176,7 @@ namespace PalGIF.Automation
 				try
 				{
 					var arguments = (JObject)args["arguments"] ?? new JObject();
-					var result = await MediaTools.Call(name, arguments, cancellation.Token, desktopCommand);
+					var result = await MediaTools.Call(name, arguments, cancellation.Token, desktopCommand, exportCompleted, conversionChanged);
 					text = result.ToString(Formatting.None);
 				}
 				catch (Exception ex) { failed = true; text = ex.GetBaseException().Message; }

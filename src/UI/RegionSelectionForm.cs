@@ -1,8 +1,9 @@
 ﻿using System;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Drawing.Text;
 using System.Windows.Forms;
-using PalGIF.Properties;
 
 using PalGIF.Imaging;
 using PalGIF.Interop;
@@ -12,6 +13,17 @@ namespace PalGIF.UI
 	public partial class RegionSelectionForm : Form
 	{
 		private readonly Rectangle screenBounds;
+		private readonly LayeredWindowSurface overlay;
+
+		protected override CreateParams CreateParams
+		{
+			get
+			{
+				var parameters = base.CreateParams;
+				parameters.ExStyle |= LayeredWindowSurface.LayeredStyle;
+				return parameters;
+			}
+		}
 
 		private Rectangle LocalSelection => Rectangle.Intersect(
 			new Rectangle(Point.Empty, this.screenBounds.Size),
@@ -37,60 +49,73 @@ namespace PalGIF.UI
 		internal RegionSelectionForm(Rectangle screenBounds)
 		{
 			this.InitializeComponent();
+			SetStyle(ControlStyles.Opaque, true);
 			this.screenBounds = screenBounds;
 			this.Bounds = screenBounds;
+			// Only edge snapping needs a snapshot. Windows composites the live desktop below us.
 			this.screenImage = new Bitmap(screenBounds.Width, screenBounds.Height, PixelFormat.Format24bppRgb);
 			using (Graphics graphics = Graphics.FromImage(this.screenImage))
 			{
 				graphics.CopyFromScreen(screenBounds.Location, Point.Empty, screenBounds.Size);
 			}
 
-			var background = (Bitmap)this.screenImage.Clone();
-			using (Graphics graphics = Graphics.FromImage(background))
-			{
-				graphics.DrawImage(Resources.SelectionOverlay, new Rectangle(Point.Empty, screenBounds.Size), 0, 0, 8, 8, GraphicsUnit.Pixel);
-			}
-			this.BackgroundImage = background;
+			overlay = new LayeredWindowSurface(screenBounds.Size);
+		}
+
+		protected override void OnLoad(EventArgs e)
+		{
+			base.OnLoad(e);
+			pointer = PointToClient(MousePosition);
+			crosshair = SnappedPoint(pointer);
+			DrawOverlay();
+			windowDetectionTimer.Start();
 		}
 
 		private void SelectionKeyDown(object sender, KeyEventArgs e)
 		{
 			if (e.KeyCode == Keys.Escape)
-				this.DialogResult = DialogResult.Cancel;
+				CancelSelection();
+		}
+
+		private void CancelSelection()
+		{
+			windowDetectionTimer.Stop();
+			mouseDown = false;
+			DialogResult = DialogResult.Cancel;
 		}
 
 		private Point SnappedPoint(Point location)
 		{
-			this.FindNearbyEdges(location, ref this.tmpX, ref this.tmpY);
+			FindNearbyEdges(location, out int edgeX, out int edgeY);
 			// Rectangle.Right and Bottom are exclusive. Let the last pixel reach those edges.
-			int x = location.X >= this.screenImage.Width - 1 ? this.screenImage.Width : location.X;
-			int y = location.Y >= this.screenImage.Height - 1 ? this.screenImage.Height : location.Y;
-			return new Point(this.tmpX >= 0 ? this.tmpX : x, this.tmpY >= 0 ? this.tmpY : y);
+			int x = location.X >= screenImage.Width - 1 ? screenImage.Width : Math.Max(0, location.X);
+			int y = location.Y >= screenImage.Height - 1 ? screenImage.Height : Math.Max(0, location.Y);
+			return new Point(edgeX >= 0 ? edgeX : x, edgeY >= 0 ? edgeY : y);
 		}
 
 		private void SelectionMouseDown(object sender, MouseEventArgs e)
 		{
-			if (e.Button != MouseButtons.Left)
-			{
-				if (e.Button == MouseButtons.Right && !this.mouseDown)
-				{
-					// Keep the shortcut for selecting the window highlighted by the hover preview.
-					this.windowDetectionTimer.Stop();
-					this.DialogResult = DialogResult.OK;
-				}
-				return;
-			}
+			if (e.Button == MouseButtons.Right)
+				CancelSelection();
+			if (e.Button != MouseButtons.Left) return;
 			this.windowDetectionTimer.Stop();
 			this.mouseDown = true;
-			this.p1 = this.p2 = this.SnappedPoint(e.Location);
+			dragStart = pointer = e.Location;
+			crosshair = SnappedPoint(pointer);
+			this.p1 = this.p2 = crosshair;
 			this.Invalidate();
 		}
 
 		private void SelectionMouseMove(object sender, MouseEventArgs e)
 		{
-			Point snapped = this.SnappedPoint(e.Location);
+			// The hint follows the actual pointer even when the crosshair snaps to an edge.
+			if (pointer == e.Location) return;
+			pointer = e.Location;
+			Point snapped = SnappedPoint(pointer);
+			if (this.mouseDown && crosshair == snapped) return;
+			crosshair = snapped;
 			if (this.mouseDown)
-				this.p2 = snapped;
+				this.p2 = crosshair;
 			this.Invalidate();
 		}
 
@@ -98,8 +123,13 @@ namespace PalGIF.UI
 		{
 			if (e.Button == MouseButtons.Left && this.mouseDown)
 			{
-				this.p2 = this.SnappedPoint(e.Location);
+				pointer = e.Location;
+				crosshair = SnappedPoint(pointer);
+				this.p2 = crosshair;
 				this.mouseDown = false;
+				// A stationary click selects the window even before the first hover update.
+				if (e.Location == dragStart)
+					HighlightWindowUnderCursor(PointToScreen(e.Location));
 				Rectangle selection = this.LocalSelection;
 				if (selection.Width > 0 && selection.Height > 0)
 				{
@@ -114,83 +144,139 @@ namespace PalGIF.UI
 		protected override void OnPaint(PaintEventArgs e)
 		{
 			base.OnPaint(e);
+			DrawOverlay();
+		}
+
+		private void DrawOverlay()
+		{
+			Graphics graphics = overlay.Graphics;
+			graphics.Clear(Color.FromArgb(96, Color.Black));
+			graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
 			Rectangle selection = this.LocalSelection;
 			if (selection.Width > 0 && selection.Height > 0)
 			{
-				e.Graphics.DrawImage(this.screenImage, selection, selection, GraphicsUnit.Pixel);
-				e.Graphics.DrawRectangle(Pens.Red, selection.X, selection.Y, selection.Width - 1, selection.Height - 1);
+				// Alpha zero would pass clicks through the selection to the underlying application.
+				graphics.CompositingMode = CompositingMode.SourceCopy;
+				using (var clear = new SolidBrush(Color.FromArgb(1, Color.Black)))
+					graphics.FillRectangle(clear, selection);
+				graphics.CompositingMode = CompositingMode.SourceOver;
+				graphics.DrawRectangle(Pens.Red, selection.X, selection.Y, selection.Width - 1, selection.Height - 1);
 			}
-			if (this.tmpX >= 0)
-				e.Graphics.DrawLine(Pens.Red, this.tmpX, 0, this.tmpX, this.ClientSize.Height);
-			if (this.tmpY >= 0)
-				e.Graphics.DrawLine(Pens.Red, 0, this.tmpY, this.ClientSize.Width, this.tmpY);
+			int guideX = Math.Min(crosshair.X, ClientSize.Width - 1);
+			int guideY = Math.Min(crosshair.Y, ClientSize.Height - 1);
+			graphics.DrawLine(Pens.Red, guideX, 0, guideX, ClientSize.Height - 1);
+			graphics.DrawLine(Pens.Red, 0, guideY, ClientSize.Width - 1, guideY);
 			if (this.mouseDown)
 			{
 				string dimensions = $"{selection.Width} × {selection.Height} px";
-				Size label = TextRenderer.MeasureText(e.Graphics, dimensions, this.Font) + new Size(8, 6);
-				int x = this.p2.X + 12;
-				int y = this.p2.Y + 12;
-				if (x + label.Width > this.ClientSize.Width) x = this.p2.X - label.Width - 12;
-				if (y + label.Height > this.ClientSize.Height) y = this.p2.Y - label.Height - 12;
-				var bounds = new Rectangle(Math.Max(0, Math.Min(this.ClientSize.Width - label.Width, x)),
-					Math.Max(0, Math.Min(this.ClientSize.Height - label.Height, y)), label.Width, label.Height);
-				e.Graphics.FillRectangle(Brushes.Black, bounds);
-				TextRenderer.DrawText(e.Graphics, dimensions, this.Font, bounds, Color.White,
-					TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+				Size label = Size.Ceiling(graphics.MeasureString(dimensions, Font)) + new Size(8, 6);
+				var bounds = LabelBounds(this.p2, label, 12);
+				graphics.FillRectangle(Brushes.Black, bounds);
+				graphics.DrawString(dimensions, Font, Brushes.White, bounds.X + 4, bounds.Y + 3);
 			}
 			else
 			{
-				const string instructions = "按住左键拖选，松开应用区域\r\n按 Esc 取消";
-				using (var font = new Font("宋体", 24f))
-				{
-					e.Graphics.DrawString(instructions, font, Brushes.Black, 12f, 12f);
-					e.Graphics.DrawString(instructions, font, Brushes.White, 10f, 10f);
-				}
+				DrawSelectionHint(graphics);
+			}
+			overlay.Present(Handle, screenBounds.Location);
+		}
+
+		private Rectangle LabelBounds(Point anchor, Size size, int gap)
+		{
+			int x = anchor.X + gap;
+			int y = anchor.Y + gap;
+			if (x + size.Width > ClientSize.Width) x = anchor.X - size.Width - gap;
+			if (y + size.Height > ClientSize.Height) y = anchor.Y - size.Height - gap;
+			return new Rectangle(Math.Max(0, Math.Min(ClientSize.Width - size.Width, x)),
+				Math.Max(0, Math.Min(ClientSize.Height - size.Height, y)), size.Width, size.Height);
+		}
+
+		private void DrawSelectionHint(Graphics graphics)
+		{
+			var state = graphics.Save();
+			float scale = DeviceDpi / 96f;
+			// Reserve two pixels around the rounded border and three more below for the shadow.
+			var size = Size.Ceiling(new SizeF(244 * scale, 53 * scale));
+			var bounds = LabelBounds(pointer, size, (int)Math.Ceiling(16 * scale));
+			graphics.TranslateTransform(bounds.X, bounds.Y);
+			graphics.ScaleTransform(scale, scale);
+			graphics.TranslateTransform(2, 2);
+			graphics.SmoothingMode = SmoothingMode.AntiAlias;
+			using (var panel = new GraphicsPath())
+			using (var shadow = new SolidBrush(Color.FromArgb(64, 8, 25, 50)))
+			using (var background = new SolidBrush(Color.FromArgb(241, 249, 255)))
+			using (var border = new Pen(Color.FromArgb(36, 118, 199), 1.5f))
+			using (var divider = new Pen(Color.FromArgb(161, 193, 221)))
+			using (var text = new SolidBrush(Color.FromArgb(16, 43, 72)))
+			using (var font = new Font("Microsoft YaHei UI", 16, FontStyle.Bold, GraphicsUnit.Pixel))
+			using (var format = new StringFormat { LineAlignment = StringAlignment.Center })
+			{
+				panel.AddArc(0, 0, 20, 20, 180, 90);
+				panel.AddArc(220, 0, 20, 20, 270, 90);
+				panel.AddArc(220, 26, 20, 20, 0, 90);
+				panel.AddArc(0, 26, 20, 20, 90, 90);
+				panel.CloseFigure();
+				graphics.TranslateTransform(0, 3);
+				graphics.FillPath(shadow, panel);
+				graphics.TranslateTransform(0, -3);
+				graphics.FillPath(background, panel);
+				graphics.DrawPath(border, panel);
+				graphics.DrawLine(divider, 120, 12, 120, 34);
+				DrawMouseIcon(graphics, 15, false);
+				DrawMouseIcon(graphics, 135, true);
+				graphics.DrawString("左键拖选", font, text, new RectangleF(40, 0, 78, 46), format);
+				graphics.DrawString("右键取消", font, text, new RectangleF(160, 0, 78, 46), format);
+			}
+			graphics.Restore(state);
+		}
+
+		private static void DrawMouseIcon(Graphics graphics, int x, bool right)
+		{
+			using (var mouse = new GraphicsPath())
+			using (var outline = new Pen(Color.FromArgb(16, 43, 72), 1.5f))
+			using (var button = new SolidBrush(Color.FromArgb(0, 125, 232)))
+			{
+				mouse.AddArc(x, 11, 16, 16, 180, 180);
+				mouse.AddArc(x, 19, 16, 16, 0, 180);
+				mouse.CloseFigure();
+				var state = graphics.Save();
+				graphics.SetClip(mouse, CombineMode.Intersect);
+				graphics.FillRectangle(button, right ? x + 9 : x, 11, 7, 10);
+				graphics.Restore(state);
+				graphics.DrawPath(outline, mouse);
 			}
 		}
 
-		private void HighlightWindowUnderCursor()
+		private void HighlightWindowUnderCursor(Point cursor)
 		{
-			base.Enabled = false;
-			NativeMethods.LPPOINT pt = default(NativeMethods.LPPOINT);
-			pt.X = Control.MousePosition.X;
-			pt.Y = Control.MousePosition.Y;
-			IntPtr intPtr = NativeMethods.ChildWindowFromPointEx(NativeMethods.GetDesktopWindow(), pt, 3U);
-			if (intPtr != IntPtr.Zero)
+			IntPtr window = NativeMethods.WindowUnderOverlay(Handle, cursor);
+			if (window == IntPtr.Zero) return;
+			while (true)
 			{
-				IntPtr intPtr2 = intPtr;
-				for (;;)
-				{
-					NativeMethods.ScreenToClient(intPtr2, ref pt);
-					intPtr2 = NativeMethods.ChildWindowFromPointEx(intPtr2, pt, 0U);
-					if (intPtr2 == IntPtr.Zero || intPtr2 == intPtr)
-					{
-						break;
-					}
-					intPtr = intPtr2;
-					pt.X = Control.MousePosition.X;
-					pt.Y = Control.MousePosition.Y;
-				}
-				NativeMethods.LPRECT lprect = default(NativeMethods.LPRECT);
-				if (NativeMethods.GetWindowRect(intPtr, out lprect))
-				{
-					this.p1 = new Point(lprect.Left - this.screenBounds.X, lprect.Top - this.screenBounds.Y);
-					this.p2 = new Point(lprect.Right - this.screenBounds.X, lprect.Bottom - this.screenBounds.Y);
-					this.Invalidate();
-				}
+				var point = new NativeMethods.LPPOINT { X = cursor.X, Y = cursor.Y };
+				if (!NativeMethods.ScreenToClient(window, ref point)) break;
+				IntPtr child = NativeMethods.ChildWindowFromPointEx(window, point, NativeMethods.CWP_SKIPINVISIBL);
+				if (child == IntPtr.Zero || child == window) break;
+				window = child;
 			}
-			base.Enabled = true;
+			if (!NativeMethods.GetWindowRect(window, out NativeMethods.LPRECT rect)) return;
+			var start = new Point(rect.Left - screenBounds.X, rect.Top - screenBounds.Y);
+			var end = new Point(rect.Right - screenBounds.X, rect.Bottom - screenBounds.Y);
+			if (p1 == start && p2 == end) return;
+			p1 = start;
+			p2 = end;
+			Invalidate();
 		}
 
 		private void WindowDetectionTimerTick(object sender, EventArgs e)
 		{
 			if (!this.mouseDown)
 			{
-				this.HighlightWindowUnderCursor();
+				this.HighlightWindowUnderCursor(MousePosition);
 			}
 		}
 
-		private void FindNearbyEdges(Point MousePoint, ref int X, ref int Y)
+		private void FindNearbyEdges(Point MousePoint, out int X, out int Y)
 		{
 			X = -1;
 			Y = -1;
@@ -299,11 +385,13 @@ namespace PalGIF.UI
 
 		private bool mouseDown;
 
+		private Point dragStart;
+
 		private readonly Bitmap screenImage;
 
-		private int tmpX = -1;
+		private Point pointer;
 
-		private int tmpY = -1;
+		private Point crosshair;
 
 		public struct win32Rect
 		{

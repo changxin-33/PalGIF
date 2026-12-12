@@ -37,8 +37,33 @@ namespace PalGIF.Interop
 		[DllImport("user32.dll")]
 		public static extern bool SetCursorPos(int x, int y);
 
+		private delegate bool EnumWindowCallback(IntPtr window, IntPtr data);
+
 		[DllImport("user32.dll")]
-		public static extern IntPtr GetDesktopWindow();
+		private static extern bool EnumWindows(EnumWindowCallback callback, IntPtr data);
+
+		[DllImport("user32.dll")]
+		private static extern bool IsWindowVisible(IntPtr window);
+
+		[DllImport("dwmapi.dll")]
+		private static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out int value, int size);
+
+		internal static IntPtr WindowUnderOverlay(IntPtr overlay, Point cursor)
+		{
+			const int cloaked = 14;
+			IntPtr target = IntPtr.Zero;
+			// Enumerate in Z order without disabling the overlay and losing keyboard focus.
+			EnumWindows((window, data) =>
+			{
+				if (window == overlay || !IsWindowVisible(window) || !IsWindowEnabled(window)) return true;
+				if (!GetWindowRect(window, out LPRECT rect) ||
+					!Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom).Contains(cursor)) return true;
+				if (DwmGetWindowAttribute(window, cloaked, out int hidden, sizeof(int)) == 0 && hidden != 0) return true;
+				target = window;
+				return false;
+			}, IntPtr.Zero);
+			return target;
+		}
 
 		[DllImport("user32.dll")]
 		public static extern IntPtr ChildWindowFromPointEx(IntPtr pHwnd, NativeMethods.LPPOINT pt, uint uFlgs);

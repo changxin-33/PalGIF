@@ -8,7 +8,7 @@
 			{
 				this.components.Dispose();
 				this.screenImage?.Dispose();
-				this.BackgroundImage?.Dispose();
+				this.overlay?.Dispose();
 			}
 			base.Dispose(disposing);
 		}
@@ -18,13 +18,11 @@
 			this.components = new global::System.ComponentModel.Container();
 			this.windowDetectionTimer = new global::System.Windows.Forms.Timer(this.components);
 			base.SuspendLayout();
-			this.windowDetectionTimer.Enabled = true;
 			this.windowDetectionTimer.Interval = 40;
 			this.windowDetectionTimer.Tick += new global::System.EventHandler(this.WindowDetectionTimerTick);
 			base.AutoScaleMode = global::System.Windows.Forms.AutoScaleMode.None;
-			base.BackgroundImageLayout = global::System.Windows.Forms.ImageLayout.None;
 			base.ClientSize = new global::System.Drawing.Size(284, 262);
-			this.DoubleBuffered = true;
+			base.ShowInTaskbar = false;
 			base.FormBorderStyle = global::System.Windows.Forms.FormBorderStyle.None;
 			base.Name = "RegionSelectionForm";
 			base.StartPosition = global::System.Windows.Forms.FormStartPosition.Manual;

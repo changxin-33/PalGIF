@@ -1,9 +1,6 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
-using System.Drawing.Imaging;
-using System.IO;
-using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -26,7 +23,7 @@ namespace PalGIF.UI
 			this.mascot = new ChilletMascot { Name = "chilletMascot", Dock = DockStyle.Fill };
 			this.CaptureRegion = Screen.PrimaryScreen.Bounds;
 			this.formatBox.SelectedIndex = 0;
-			this.captureTimer.Interval = 1000 / (int)this.frameRateInput.Value;
+			this.captureTimer.Interval = 65;
 			this.startRecordingButton.Visible = true;
 			this.stopRecordingButton.Visible = false;
 			this.recordingPreview.AllowDrop = true;
@@ -155,9 +152,15 @@ namespace PalGIF.UI
 			for (int i = 0; i < corners.Length; i++)
 				corners[i] = new Panel { Size = cornerSize, Anchor = AnchorStyles.Bottom | AnchorStyles.Right, Margin = Padding.Empty };
 			recordingFooter.Controls.Add(corners[0], 1, 0);
-			editPage = new MediaTabPage(true, () => previewPath, corners[1], inset, startRecordingButton, selectRegionButton, helpButton);
-			convertPage = new MediaTabPage(false, () => previewPath, corners[2], inset, startRecordingButton, selectRegionButton, helpButton);
+			editPage = new MediaTabPage(true, () => savedPreview?.Source, corners[1], inset, startRecordingButton, selectRegionButton, helpButton);
+			convertPage = new MediaTabPage(false, () => savedPreview?.Source, corners[2], inset, startRecordingButton, selectRegionButton, helpButton);
 			mcpPage = new McpTabPage(corners[3], inset, startRecordingButton, helpButton, DispatchDesktopCommand);
+			editPage.ExportStateChanged += mascot.ExportStateChanged;
+			editPage.ExportCompleted += mascot.Celebrate;
+			convertPage.ExportStateChanged += mascot.ExportStateChanged;
+			convertPage.ExportCompleted += mascot.Celebrate;
+			mcpPage.ConversionChanged += mascot.ExportStateChanged;
+			mcpPage.ExportCompleted += mascot.Celebrate;
 			mcpPage.RunningChanged += mascot.SetAiEnabled;
 			var pages = new TabPage[] { recording, editPage, convertPage, mcpPage };
 			foreach (var page in pages) page.Font = Font;
@@ -198,14 +201,14 @@ namespace PalGIF.UI
 			}
 		}
 
-		private void StartRecordingClicked(object sender, EventArgs e)
+		private async void StartRecordingClicked(object sender, EventArgs e)
 		{
 			if (session != null || startingRecording) return;
-			try { StartRecording(null, formatBox.SelectedIndex == 0, false); }
+			try { await StartRecording(null, formatBox.SelectedIndex == 0, false); }
 			catch (Exception ex) { MessageBox.Show(this, ex.Message, "录制失败", MessageBoxButtons.OK, MessageBoxIcon.Error); }
 		}
 
-		private void StartRecording(string path, bool copyToClipboard, bool fromAgent)
+		private async Task StartRecording(string path, bool copyToClipboard, bool fromAgent)
 		{
 			if (session != null || startingRecording) throw new InvalidOperationException("录制已占用。");
 			startingRecording = true;
@@ -224,10 +227,10 @@ namespace PalGIF.UI
 						path = dialog.FileName;
 					}
 				}
-				path = path ?? Path.Combine(Path.GetTempPath(), "PalGIF-" + Guid.NewGuid().ToString("N") + ".gif");
 				session = new RecordingSession(path, OutputSize, (int)frameRateInput.Value,
 					(int)bitrateBox.Value, 256 >> gifCompressionBox.SelectedIndex, copyToClipboard, fromAgent);
 				lastError = null;
+				finishing = null;
 				this.RegisterStopHotKey();
 				this.SetRecordingControls(true);
 				this.mascot.SetPose(ChilletPose.Filming);
@@ -246,13 +249,25 @@ namespace PalGIF.UI
 					}
 					finally { NativeMethods.SetWindowTransitionsDisabled(Handle, false); }
 				}
-				this.clock.Restart();
-				this.CaptureFrame();
+				var started = session.Start(CaptureRegion, !hideCursorWhileRecording.Checked,
+					recordingPreview.ClientSize, PreviewVisible);
 				this.captureTimer.Start();
+				await started;
+				if (captureTimer.Enabled) RefreshRecording();
 			}
 			catch (Exception ex)
 			{
-				RecordFailure(ex);
+				if (session != null && finishing == null)
+				{
+					if (session.Completion != null)
+					{
+						session.Capture.Stop();
+						try { (await session.Completion).Dispose(); }
+						catch { /* Preserve the startup error. */ }
+					}
+					RecordFailure(ex);
+				}
+				else lastError = ex.Message;
 				throw;
 			}
 			finally
@@ -273,6 +288,8 @@ namespace PalGIF.UI
 
 		private void SetRecordingControls(bool active)
 		{
+			this.stopRecordingButton.Enabled = true;
+			this.stopRecordingButton.Text = "停止录制 (F9)";
 			this.startRecordingButton.Visible = !active;
 			this.stopRecordingButton.Visible = active;
 			this.selectRegionButton.Enabled = this.outputSizeBox.Enabled = this.formatBox.Enabled = !active;
@@ -290,43 +307,66 @@ namespace PalGIF.UI
 			ActivateDesktop();
 		}
 
-		private void StopRecordingClicked(object sender, EventArgs e)
+		private async void StopRecordingClicked(object sender, EventArgs e)
 		{
-			if (!captureTimer.Enabled) return;
+			if (captureTimer.Enabled) await StopFromWindow();
+		}
+
+		private async Task StopFromWindow()
+		{
 			bool interactive = !session.FromAgent;
-			try { StopRecording(); }
+			try { await StopRecording(); }
 			catch (Exception ex)
 			{
 				if (interactive) MessageBox.Show(this, ex.Message, "保存录制结果时出错", MessageBoxButtons.OK, MessageBoxIcon.Error);
 			}
 		}
 
-		private JObject StopRecording()
+		private Task<JObject> StopRecording()
 		{
-			clock.Stop();
+			if (finishing != null) return finishing;
 			captureTimer.Stop();
 			ReleaseStopHotKey();
-			RestoreRecordingWindow();
-			mascot.Rest();
+			session.Capture.Stop();
+			stopRecordingButton.Enabled = false;
+			stopRecordingButton.Text = "正在保存";
+			return finishing = FinishRecording();
+		}
+
+		private async Task<JObject> FinishRecording()
+		{
 			try
 			{
-				var image = session.Finish(clock.ElapsedMilliseconds);
+				var preview = await session.Completion;
+				captureFrame = session.Capture.Count;
+				UpdateFrameTitle();
+				mascot.Rest();
+				SetPreview(preview);
 				lastRecording = new JObject
 				{
 					["recording_id"] = session.Id, ["output_path"] = session.OutputPath,
-					["duration_ms"] = clock.ElapsedMilliseconds, ["captured_frames"] = captureFrame,
-					["size_bytes"] = new FileInfo(session.OutputPath).Length
+					["duration_ms"] = session.Capture.ElapsedMilliseconds, ["captured_frames"] = captureFrame,
+					["size_bytes"] = preview.Source.Length
 				};
-				SetPreview(image, session.OutputPath);
 				if (session.CopyToClipboard)
 				{
-					string url = new Uri(session.OutputPath).AbsoluteUri;
-					string html = string.Format("<html> <body> <!--StartFragment--> <p><img src=\"{0}\"> </p> <!--EndFragment--> </body> </html>", url);
-					Clipboard.SetData("Html Format", new MemoryStream(Encoding.Default.GetBytes(html)));
+					// Build the embedded GIF away from the UI thread. Only the STA thread
+					// can publish it to the system clipboard.
+					var data = await Task.Run(() => RecordingTransfer.ClipboardData(preview.Source));
+					Clipboard.SetDataObject(data, true);
 				}
 				return lastRecording;
 			}
-			catch (Exception ex) { lastError = ex.Message; throw; }
+			catch (Exception ex)
+			{
+				lastError = ex.Message;
+				if (session.Completion.IsFaulted)
+				{
+					mascot.Rest();
+					Text = AppTitle;
+				}
+				throw;
+			}
 			finally { ResetRecording(); }
 		}
 
@@ -337,14 +377,13 @@ namespace PalGIF.UI
 					Color.FromArgb(82, 101, 116), TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
 		}
 
-		private void SetPreview(Image image, string path)
+		private void SetPreview(RecordingPreview preview)
 		{
-			Image previous = this.savedPreview;
-			this.recordingPreview.Image = image;
-			this.savedPreview = image;
-			this.previewPath = path;
+			var previous = this.savedPreview;
+			this.recordingPreview.Image = preview.Image;
+			this.savedPreview = preview;
 			previous?.Dispose();
-			this.mascot.SetPose(ChilletPose.Celebrating);
+			this.mascot.Celebrate();
 		}
 
 		private void ResetRecording()
@@ -352,10 +391,9 @@ namespace PalGIF.UI
 			this.captureTimer.Stop();
 			this.ReleaseStopHotKey();
 			this.RestoreRecordingWindow();
-			this.recordingPreview.Image = this.savedPreview;
+			this.recordingPreview.Image = this.savedPreview?.Image;
 			this.livePreview?.Dispose();
 			this.livePreview = null;
-			this.clock.Stop();
 			session?.Dispose();
 			session = null;
 			this.SetRecordingControls(false);
@@ -374,7 +412,8 @@ namespace PalGIF.UI
 		{
 			base.OnFormClosing(e);
 			if (e.Cancel) return;
-			var pending = Task.WhenAll(editPage.Pending, convertPage.Pending, mcpPage.StopServiceAsync());
+			var save = session == null ? Task.CompletedTask : finishing ?? StopFromWindow();
+			var pending = Task.WhenAll(save, editPage.Pending, convertPage.Pending, mcpPage.StopServiceAsync());
 			if (!pending.IsCompleted)
 			{
 				e.Cancel = true;
@@ -382,82 +421,44 @@ namespace PalGIF.UI
 				Enabled = false;
 				editPage.Cancel();
 				convertPage.Cancel();
-				await pending;
+				try { await pending; }
+				catch when (save.IsFaulted) { /* The stop caller reports the error. */ }
 				BeginInvoke(new Action(Close));
 				return;
 			}
-			if (!e.Cancel && session != null && (session.FromAgent || formatBox.SelectedIndex == 1))
-				this.StopRecordingClicked(this, EventArgs.Empty);
 		}
 
+		private bool PreviewVisible => recordingPreview.Visible && WindowState != FormWindowState.Minimized;
+
+		// Only touch WinForms on the UI thread. A slow paint never queues more previews.
 		private void CaptureTimerTick(object sender, EventArgs e)
 		{
-			try { this.CaptureFrame(); }
-			catch (Exception ex)
+			if (!captureTimer.Enabled || startingRecording) return;
+			if (session.Completion.IsCompleted)
 			{
-				bool interactive = session != null && !session.FromAgent;
-				RecordFailure(ex);
-				if (interactive) MessageBox.Show(this, ex.Message, "录制失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
-			}
-		}
-
-		private void CaptureFrame()
-		{
-			long timestamp = this.clock.ElapsedMilliseconds;
-			using (var bitmap = new Bitmap(this.CaptureRegion.Width, this.CaptureRegion.Height, PixelFormat.Format32bppRgb))
-			{
-				using (Graphics graphics = Graphics.FromImage(bitmap))
-				{
-					graphics.CopyFromScreen(this.CaptureRegion.Location, Point.Empty, bitmap.Size);
-					if (!this.hideCursorWhileRecording.Checked)
-						NativeMethods.DrawScreenCursor(graphics, this.CaptureRegion.Location);
-				}
-				Size size = this.OutputSize;
-				if (bitmap.Size == size)
-					this.AddSample(bitmap, timestamp);
-				else
-				{
-					using (var scaled = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppRgb))
-					{
-						using (Graphics graphics = Graphics.FromImage(scaled))
-							graphics.DrawImage(bitmap, new Rectangle(Point.Empty, size),
-								new Rectangle(Point.Empty, bitmap.Size), GraphicsUnit.Pixel);
-						this.AddSample(scaled, timestamp);
-					}
-				}
-			}
-			this.captureFrame++;
-			this.UpdateFrameTitle();
-		}
-
-		private void UpdateFrameTitle() => this.Text = $"{AppTitle} [{this.captureFrame}]";
-
-		private void AddSample(Bitmap bitmap, long timestamp)
-		{
-			session.Add(bitmap, timestamp);
-			UpdateLivePreview(bitmap);
-		}
-
-		private void UpdateLivePreview(Bitmap sample)
-		{
-			Size bounds = recordingPreview.ClientSize;
-			if (!recordingPreview.Visible || WindowState == FormWindowState.Minimized || bounds.Width <= 0 || bounds.Height <= 0)
+				StopRecordingClicked(this, EventArgs.Empty);
 				return;
-
-			double scale = Math.Min(1, Math.Min((double)bounds.Width / sample.Width, (double)bounds.Height / sample.Height));
-			var size = new Size(Math.Max(1, (int)Math.Round(sample.Width * scale)),
-				Math.Max(1, (int)Math.Round(sample.Height * scale)));
-			if (livePreview == null || livePreview.Size != size)
-			{
-				var previous = livePreview;
-				livePreview = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppRgb);
-				recordingPreview.Image = livePreview;
-				previous?.Dispose();
 			}
-			using (var g = Graphics.FromImage(livePreview))
-				g.DrawImage(sample, new Rectangle(Point.Empty, size), 0, 0, sample.Width, sample.Height, GraphicsUnit.Pixel);
-			recordingPreview.Invalidate();
+			RefreshRecording();
 		}
+
+		private void RefreshRecording()
+		{
+			var capture = session.Capture;
+			capture.PreviewEnabled = PreviewVisible;
+			if (captureFrame != capture.Count)
+			{
+				captureFrame = capture.Count;
+				UpdateFrameTitle();
+			}
+			var next = capture.TakePreview();
+			if (next == null) return;
+			var previous = livePreview;
+			recordingPreview.Image = livePreview = next;
+			if (previous != null) capture.RecyclePreview(previous);
+		}
+
+		private void UpdateFrameTitle() => Text = $"{AppTitle} [{captureFrame}]";
 
 		private void SelectRegionClicked(object sender, EventArgs e)
 		{
@@ -497,25 +498,33 @@ namespace PalGIF.UI
 
 		private void FrameRateChanged(object sender, EventArgs e)
 		{
-			this.captureTimer.Interval = 1000 / (int)this.frameRateInput.Value;
+			if (session?.Capture != null) session.Capture.FrameRate = (int)frameRateInput.Value;
 		}
 
 		private void ShowHelpClicked(object sender, EventArgs e)
 		{
-			HelpDialog.ShowFor(this, HelpTopic.Recording);
+			ShowHelp(HelpTopic.Recording);
+		}
+
+		internal void ShowHelp(HelpTopic topic)
+		{
+			using (var dialog = new HelpDialog(topic) { Icon = this.Icon })
+			{
+				dialog.Load += (s, e) => dialog.PositionAbove(mascot);
+				dialog.Shown += (s, e) => mascot.SetPose(ChilletPose.Puzzled);
+				try { dialog.ShowDialog(this); }
+				finally
+				{
+					if (session != null) mascot.SetPose(ChilletPose.Filming);
+					else mascot.Rest();
+				}
+			}
 		}
 
 		private void PreviewMouseDown(object sender, MouseEventArgs e)
 		{
 			if (e.Button == MouseButtons.Left && this.savedPreview != null && session == null)
-			{
-				string[] data = new string[]
-				{
-					this.previewPath
-				};
-				DataObject data2 = new DataObject(DataFormats.FileDrop, data);
-				this.recordingPreview.DoDragDrop(data2, DragDropEffects.Copy);
-			}
+				recordingPreview.DoDragDrop(RecordingTransfer.DragData(savedPreview.Source), DragDropEffects.Copy);
 		}
 
 		private RecordingSession session;
@@ -523,8 +532,8 @@ namespace PalGIF.UI
 		private string lastError;
 		private readonly ChilletMascot mascot;
 		private Bitmap livePreview;
-		private Image savedPreview;
-		private string previewPath;
+		private RecordingPreview savedPreview;
+		private Task<JObject> finishing;
 
 		private Rectangle CaptureRegion;
 
@@ -534,8 +543,6 @@ namespace PalGIF.UI
 
 		private Size ScaledSize(int percent) => new Size(Math.Max(1, this.CaptureRegion.Width * percent / 100),
 			Math.Max(1, this.CaptureRegion.Height * percent / 100));
-
-		private readonly Stopwatch clock = new Stopwatch();
 
 		private int captureFrame;
 

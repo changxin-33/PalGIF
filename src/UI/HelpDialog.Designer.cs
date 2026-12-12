@@ -12,14 +12,14 @@ namespace PalGIF.UI
 			SuspendLayout();
 			AutoScaleDimensions = new SizeF(96, 96);
 			AutoScaleMode = AutoScaleMode.Dpi;
-			ClientSize = new Size(460, 448);
+			ClientSize = new Size(368, 328);
 			BackColor = Color.White;
 			FormBorderStyle = FormBorderStyle.FixedDialog;
 			MaximizeBox = MinimizeBox = false;
 			StartPosition = FormStartPosition.CenterParent;
 
 			var layout = new TableLayoutPanel {
-				Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 2, RowCount = 2
+				Dock = DockStyle.Fill, Padding = new Padding(12), ColumnCount = 2, RowCount = 2
 			};
 			layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 			layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -32,14 +32,14 @@ namespace PalGIF.UI
 			};
 			var close = new Button {
 				Text = "确定", Anchor = AnchorStyles.Right, Size = new Size(78, 30),
-				Margin = new Padding(0, 12, 0, 0), DialogResult = DialogResult.OK, TabIndex = 0
+				Margin = new Padding(0, 10, 0, 0), DialogResult = DialogResult.OK, TabIndex = 0
 			};
 			ButtonStyle.Primary.Apply(close);
 			layout.Controls.Add(content, 0, 0);
 			layout.SetColumnSpan(content, 2);
 			layout.Controls.Add(new Label {
 				Text = "PalGIF " + Program.ProductVersion, AutoSize = true, Anchor = AnchorStyles.Left,
-				Margin = new Padding(0, 12, 0, 0)
+				Margin = new Padding(0, 10, 0, 0)
 			}, 0, 1);
 			layout.Controls.Add(close, 1, 1);
 			Controls.Add(layout);

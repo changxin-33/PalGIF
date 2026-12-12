@@ -21,7 +21,8 @@ namespace PalGIF.Media
 {
 	internal sealed class MediaDocument
 	{
-		internal string FilePath { get; private set; }
+		internal MediaSource Source { get; private set; }
+		private string FilePath => Source.FilePath;
 		internal Size Size { get; private set; }
 		internal long DurationMs { get; private set; }
 		internal long DurationTicks { get; private set; }
@@ -32,12 +33,16 @@ namespace PalGIF.Media
 		private AnimationMode loop = AnimationMode.Repeat;
 		private RotateFlipType rotation;
 
-		internal static async Task<MediaDocument> Open(string path)
+		internal static Task<MediaDocument> Open(string path) => OpenSource(new MediaSource(path));
+
+		internal static async Task<MediaDocument> OpenSource(MediaSource source)
 		{
-			var doc = new MediaDocument { FilePath = Path.GetFullPath(path) };
-			if (string.Equals(Path.GetExtension(path), ".gif", StringComparison.OrdinalIgnoreCase))
+			var doc = new MediaDocument { Source = source };
+			string extension = Path.GetExtension(source.FileName);
+			if (string.Equals(extension, ".gif", StringComparison.OrdinalIgnoreCase))
 			{
-				using (var image = Image.FromFile(path))
+				using (var stream = source.OpenRead())
+				using (var image = Image.FromStream(stream))
 				{
 					if (image.RawFormat.Guid != ImageFormat.Gif.Guid) throw new InvalidDataException("文件内容不是 GIF。");
 					doc.Size = image.Size;
@@ -62,7 +67,7 @@ namespace PalGIF.Media
 			}
 			else
 			{
-				if (!string.Equals(Path.GetExtension(path), ".mp4", StringComparison.OrdinalIgnoreCase))
+				if (!string.Equals(extension, ".mp4", StringComparison.OrdinalIgnoreCase))
 					throw new InvalidDataException("请选择 GIF 或 MP4 文件。");
 				var file = await StorageFile.GetFileFromPathAsync(doc.FilePath);
 				var info = await file.Properties.GetVideoPropertiesAsync();
@@ -107,7 +112,8 @@ namespace PalGIF.Media
 				using (var video = new VideoFrameReader(FilePath, position, rotation))
 					return video.AtTicks(ticks, size, token);
 			}
-			using (var image = Image.FromFile(FilePath))
+			using (var stream = Source.OpenRead())
+			using (var image = Image.FromStream(stream))
 				return GifFrame(image, GifIndex(position), size, false);
 		}
 
@@ -166,7 +172,8 @@ namespace PalGIF.Media
 		private void WriteGif(string path, long start, long end, Size size, int fps, CancellationToken token, IProgress<int> progress)
 		{
 			var times = FrameTimes(start, end, fps);
-			using (var image = IsGif ? Image.FromFile(FilePath) : null)
+			using (var stream = IsGif ? Source.OpenRead() : null)
+			using (var image = IsGif ? Image.FromStream(stream) : null)
 			using (var video = IsGif ? null : new VideoFrameReader(FilePath, start, rotation))
 			using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write))
 			{
@@ -185,7 +192,8 @@ namespace PalGIF.Media
 			for (int i = first; i < frameEnds.Length && frameEnds[i] < end; i++)
 				step = Gcd(step, frameEnds[i] - start);
 			int fps = (int)Math.Min(100, 1000 / step);
-			using (var image = Image.FromFile(FilePath))
+			using (var stream = Source.OpenRead())
+			using (var image = Image.FromStream(stream))
 			using (var writer = new Mp4Recording(path, size, fps, bitrate))
 			{
 				long sample = 0;

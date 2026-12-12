@@ -3,12 +3,13 @@ using System.Drawing;
 
 namespace PalGIF.Mascot
 {
-	internal enum ChilletPose { Idle, Curious, Playing, Framing, Filming, Celebrating }
+	internal enum ChilletPose { Idle, Curious, Playing, Framing, Filming, Celebrating, Puzzled, Converting, Sleeping, Waking }
 	internal enum Joint
 	{
 		Sway, Stretch, Lift, Curl, Reach, Turn, Tilt, LeftEar, RightEar, TailBase, TailTip,
 		LeftPaw, RightPaw, LeftReach, RightReach, RightShoulderInset, Blink, Alert, Focus, Dry, HeartEyes, Dizzy, Laugh,
-		GazeX, GazeY, Tongue, Jaw, Blush, Camera, Finder, Hearts, Convergence, Glasses, PushGlasses, Count
+		GazeX, GazeY, Tongue, Jaw, Blush, Camera, Finder, Hearts, Convergence, Glasses, PushGlasses,
+		Puzzled, Question, Keyboard, Typing, Sweat, OpenMouth, Snooze, Surprise, Count
 	}
 
 	internal sealed class ChilletMotion
@@ -17,6 +18,9 @@ namespace PalGIF.Mascot
 		private readonly float[] speed = new float[(int)Joint.Count];
 		private readonly float[] target = new float[(int)Joint.Count];
 		private double age, time;
+		private bool greeting;
+		internal float SweatSlide { get; private set; }
+		private float framingReach;
 		private bool aiEnabled;
 		private double glassesStart;
 		private float initialPawLift;
@@ -35,13 +39,11 @@ namespace PalGIF.Mascot
 				initialPawLift = this[Joint.PushGlasses];
 				value[(int)Joint.Glasses] = speed[(int)Joint.Glasses] = 0;
 			}
-			Settled = false;
 		}
 
 		private int playVariant = -1;
 
 		public ChilletPose Pose { get; private set; }
-		public bool Settled { get; private set; }
 		public PointF Look { get; set; }
 		public float this[Joint joint] => value[(int)joint];
 		public double Time => time;
@@ -52,11 +54,16 @@ namespace PalGIF.Mascot
 			Array.Copy(target, value, value.Length);
 		}
 
+		internal void Greet() => greeting = true;
+
 		public void SetPose(ChilletPose pose)
 		{
+			// Keep the forward lean when lifting the paws from pointer tracking.
+			if (pose == ChilletPose.Framing && Pose != pose)
+				framingReach = Pose == ChilletPose.Curious ? this[Joint.Reach] : 0;
 			Pose = pose;
+			greeting = false;
 			age = 0;
-			Settled = false;
 			if (pose == ChilletPose.Playing) playVariant = (playVariant + 1) % 3;
 			// Retarget the same rig without resetting joint positions or velocities.
 		}
@@ -65,11 +72,11 @@ namespace PalGIF.Mascot
 		{
 			time += seconds;
 			age += seconds;
-			if ((Pose == ChilletPose.Playing && age >= 1.42) || (Pose == ChilletPose.Celebrating && age >= 2.35))
+			if ((Pose == ChilletPose.Playing && age >= 1.42) || (Pose == ChilletPose.Celebrating && age >= 2.35)
+				|| (Pose == ChilletPose.Waking && age >= 0.92))
 				SetPose(hovered ? ChilletPose.Curious : ChilletPose.Idle);
 
 			Evaluate();
-			bool atRest = true;
 			for (int i = 0; i < value.Length; i++)
 			{
 				// The lift follows a timed curve with an exact hold before the glasses appear.
@@ -86,13 +93,6 @@ namespace PalGIF.Mascot
 				double decay = Math.Exp(-rate * seconds);
 				value[i] = (float)(target[i] + (offset + slope * seconds) * decay);
 				speed[i] = (float)((speed[i] - rate * slope * seconds) * decay);
-				if (Math.Abs(value[i] - target[i]) > 0.018 || Math.Abs(speed[i]) > 0.09) atRest = false;
-			}
-			if (Pose == ChilletPose.Filming && atRest && (!aiEnabled || GlassesAge >= PawAtRest))
-			{
-				Array.Copy(target, value, value.Length);
-				Array.Clear(speed, 0, speed.Length);
-				Settled = true;
 			}
 		}
 
@@ -105,7 +105,7 @@ namespace PalGIF.Mascot
 				case Joint.LeftEar: return 16;
 				case Joint.RightEar: return 12;
 				case Joint.Blink: return 58;
-				case Joint.LeftPaw: case Joint.RightPaw: return 18;
+				case Joint.LeftPaw: case Joint.RightPaw: case Joint.Finder: return 18;
 				default: return 24;
 			}
 		}
@@ -137,17 +137,6 @@ namespace PalGIF.Mascot
 					: 1 - SmoothStep((t - PawLowering) / (PawAtRest - PawLowering));
 				Set(Joint.PushGlasses, lift);
 			}
-			if (Pose == ChilletPose.Filming)
-			{
-				// A held viewfinder pose lets the control stop repainting during capture.
-				Set(Joint.Tilt,-2); Set(Joint.Sway,3); Set(Joint.Reach,-2);
-				Set(Joint.LeftEar,10); Set(Joint.RightEar,18); Set(Joint.TailTip,8);
-				Set(Joint.RightPaw,-100); Set(Joint.RightReach,1); Set(Joint.Camera,1);
-				Set(Joint.Dry,1);
-				Set(Joint.GazeX,0.25f); Set(Joint.Blush,0.32f);
-				return;
-			}
-
 			float breath = Sin(time*2.65);
 			float flick = Beat(time%6.1,2.2,2.48) - 0.5f*Beat(time%6.1,2.48,2.79);
 			Set(Joint.Curl,0.22f+0.12f*Sin(time*1.36));
@@ -161,9 +150,22 @@ namespace PalGIF.Mascot
 			Set(Joint.GazeX,0.18f*Sin(time*0.87));
 			Set(Joint.Blush,0.48f);
 
+			double blinkTime = time % 6.7;
+			float blink = Math.Max(Beat(blinkTime,1.9,2.15), Math.Max(Beat(blinkTime,4.8,5.07), Beat(blinkTime,5.12,5.34)));
+			Set(Joint.Blink,Pose==ChilletPose.Playing || Pose==ChilletPose.Celebrating ? 0 : blink);
 			switch (Pose)
 			{
+				case ChilletPose.Converting:
+					Type();
+					break;
+				case ChilletPose.Sleeping:
+					Doze();
+					break;
+				case ChilletPose.Waking:
+					Wake();
+					break;
 				case ChilletPose.Idle:
+					Set(Joint.Convergence,0.65f);
 					Set(Joint.Tilt,20+1.5f*nod);
 					Set(Joint.LeftPaw,-2+2*breath); Set(Joint.LeftReach,1);
 					Set(Joint.RightPaw,-6-2*breath); Set(Joint.RightReach,0.92f);
@@ -172,11 +174,12 @@ namespace PalGIF.Mascot
 					break;
 				case ChilletPose.Curious:
 					float peek = Beat(age%3.8,0.04,0.49) + 0.65f*Beat(age%3.8,0.51,0.92);
+					float wave = greeting ? SmoothStep(age/0.24)*(1-SmoothStep((age-0.57)/0.32)) : 0;
 					Set(Joint.Curl,-0.28f-peek*0.18f);
 					Set(Joint.Reach,10+7*peek-4*Look.Y); Set(Joint.Turn,Look.X*10);
 					Set(Joint.Tilt,15+7*Look.X+3*peek); Set(Joint.Sway,5*Look.X);
-					Set(Joint.LeftEar,-18+8*Look.Y); Set(Joint.RightEar,10-14*peek);
-					Set(Joint.LeftPaw,-13-7*peek); Set(Joint.LeftReach,0.9f);
+					Set(Joint.LeftEar,-18+8*Look.Y+23*wave); Set(Joint.RightEar,10-14*peek);
+					Set(Joint.LeftPaw,-13-7*peek+wave*(128+22*Sin(17*age))); Set(Joint.LeftReach,0.9f);
 					Set(Joint.RightPaw,-3+3*peek); Set(Joint.RightReach,0.92f);
 					Set(Joint.RightShoulderInset,8);
 					Set(Joint.GazeX,Look.X); Set(Joint.GazeY,Look.Y);
@@ -185,15 +188,46 @@ namespace PalGIF.Mascot
 					Set(Joint.Convergence,near*near);
 					Set(Joint.Alert,1); Set(Joint.Blush,0.63f);
 					break;
+				case ChilletPose.Puzzled:
+					float wonder = Beat(age%3.9,0,0.65);
+					Set(Joint.Puzzled,1);
+					Set(Joint.Tilt,-7-5*wonder+1.6f*breath);
+					Set(Joint.Turn,5); Set(Joint.Reach,5+5*wonder+2*breath);
+					Set(Joint.Curl,-0.08f); Set(Joint.Sway,0);
+					Set(Joint.LeftEar,-7-8*wonder+3*breath); Set(Joint.RightEar,3+9*wonder);
+					Set(Joint.GazeX,0.45f+0.35f*wonder); Set(Joint.GazeY,-0.25f*wonder);
+					Set(Joint.LeftPaw,-3+2*breath); Set(Joint.LeftReach,1);
+					Set(Joint.RightPaw,-7-4*wonder); Set(Joint.RightReach,0.92f);
+					Set(Joint.RightShoulderInset,8);
+					Set(Joint.Blush,1); Set(Joint.Jaw,0);
+					// Let the head turn first, then pop the question mark into place.
+					Set(Joint.Question,SmoothStep((age-0.12)/0.16)+0.16f*Beat(age,0.24,0.5));
+					break;
 				case ChilletPose.Playing:
 					Play();
 					break;
 				case ChilletPose.Framing:
 					float scan = Sin(age*2.8);
-					Set(Joint.Turn,5+4*scan); Set(Joint.Tilt,8+3*scan); Set(Joint.Reach,5);
-					Set(Joint.RightPaw,-133-6*scan); Set(Joint.RightReach,1);
-					Set(Joint.LeftEar,17); Set(Joint.RightEar,-8); Set(Joint.Finder,1);
-					Set(Joint.GazeX,0.35f+0.6f*scan); Set(Joint.Focus,1);
+					Set(Joint.Reach,framingReach+2*breath-2*nod);
+					Set(Joint.RightShoulderInset,8);
+					Set(Joint.Turn,1.5f*scan); Set(Joint.Tilt,19+1.5f*scan);
+					float raised=149+1.5f*breath;
+					Set(Joint.LeftPaw,raised); Set(Joint.LeftReach,0.9f);
+					Set(Joint.RightPaw,-raised); Set(Joint.RightReach,0.9f);
+					Set(Joint.LeftEar,3); Set(Joint.RightEar,-5); Set(Joint.Finder,1);
+					Set(Joint.GazeX,0.5f+0.35f*scan); Set(Joint.GazeY,0.35f); Set(Joint.Focus,1);
+					break;
+				case ChilletPose.Filming:
+					// Keep the tripod steady while the head and free paw follow the breathing cycle.
+					float glance=Beat(age%5.4,1.1,2.9);
+					Set(Joint.Sway,3); Set(Joint.Curl,0.08f*breath);
+					Set(Joint.Tilt,-2+2*breath+5*glance); Set(Joint.Turn,4*glance);
+					Set(Joint.Reach,-2+4*breath-3*glance);
+					Set(Joint.LeftEar,10+4*breath+18*flick); Set(Joint.RightEar,18-4*breath+9*flick);
+					Set(Joint.LeftPaw,-1+4*breath); Set(Joint.LeftReach,0.94f);
+					Set(Joint.RightPaw,-100+3*breath); Set(Joint.RightReach,1); Set(Joint.Camera,1);
+					Set(Joint.Dry,1); Set(Joint.Blush,0.32f);
+					Set(Joint.GazeX,0.25f+0.65f*glance); Set(Joint.GazeY,0.7f*glance);
 					break;
 				case ChilletPose.Celebrating:
 					float dance = Sin(age*9);
@@ -208,9 +242,54 @@ namespace PalGIF.Mascot
 					Set(Joint.Jaw,-0.12f+0.23f*dance);
 					break;
 			}
-			double blinkTime = time % 6.7;
-			float blink = Math.Max(Beat(blinkTime,1.9,2.15), Math.Max(Beat(blinkTime,4.8,5.07), Beat(blinkTime,5.12,5.34)));
-			Set(Joint.Blink,Pose==ChilletPose.Playing || Pose==ChilletPose.Celebrating ? 0 : blink);
+		}
+
+		private void Type()
+		{
+			float tap=Sin(age*15+0.55*Sin(age*3));
+			SweatSlide=SmoothStep((age%3.4-0.45)/1.1);
+			float effort=Beat(age%3.4,0.28,1.5);
+			Set(Joint.Keyboard,1); Set(Joint.Typing,tap); Set(Joint.Sweat,effort);
+			Set(Joint.Tilt,3+3*tap); Set(Joint.Curl,0.4f+0.13f*effort);
+			Set(Joint.Reach,-6+2*Sin(age*10)); Set(Joint.Sway,3*tap);
+			Set(Joint.LeftEar,-12+5*tap); Set(Joint.RightEar,-8-6*tap);
+			Set(Joint.LeftPaw,-5+7*tap); Set(Joint.LeftReach,1);
+			Set(Joint.RightPaw,-4+7*tap); Set(Joint.RightReach,1);
+			Set(Joint.Dry,1); Set(Joint.GazeX,0.6f*tap); Set(Joint.GazeY,1);
+			Set(Joint.Blush,0.75f); Set(Joint.TailTip,16*Sin(age*5));
+		}
+
+		private void Doze()
+		{
+			float yawn=Beat(age,0.12,1.85);
+			float settle=SmoothStep((age-1.15)/1.25);
+			float breath=Sin(age*1.85);
+			Set(Joint.Blink,0.88f*SmoothStep(age/0.8));
+			Set(Joint.OpenMouth,yawn); Set(Joint.Snooze,settle);
+			Set(Joint.Tilt,12+9*settle-10*yawn+1.3f*breath);
+			Set(Joint.Stretch,0.014f*breath-0.04f*settle);
+			Set(Joint.Curl,0.45f+0.63f*settle-0.55f*yawn);
+			Set(Joint.Reach,-5-14*settle+10*yawn+2*breath);
+			Set(Joint.LeftEar,-14-24*settle+4*yawn); Set(Joint.RightEar,-10-23*settle);
+			Set(Joint.LeftPaw,-6+5*settle); Set(Joint.LeftReach,0.95f);
+			Set(Joint.RightPaw,-6-6*settle); Set(Joint.RightReach,0.92f);
+			Set(Joint.RightShoulderInset,8); Set(Joint.TailTip,4*breath);
+			Set(Joint.TailBase,2*breath); Set(Joint.Sway,breath); Set(Joint.Jaw,0);
+		}
+
+		private void Wake()
+		{
+			float jump=Beat(age,0,0.37), land=Beat(age,0.32,0.62);
+			float follow=SmoothStep((age-0.3)/0.55);
+			Set(Joint.Alert,1); Set(Joint.Blink,Beat(age,0.45,0.6));
+			Set(Joint.Surprise,Beat(age,0.04,0.64)); Set(Joint.OpenMouth,0.62f*Beat(age,0,0.55));
+			Set(Joint.Reach,6+8*jump-6*land); Set(Joint.Curl,-0.21f+0.28f*land);
+			Set(Joint.Lift,9*jump); Set(Joint.Tilt,4-7*jump+(11+7*Look.X)*follow);
+			Set(Joint.LeftEar,17*jump-16*land); Set(Joint.RightEar,19*jump-12*land);
+			Set(Joint.LeftPaw,65*jump-12); Set(Joint.LeftReach,1);
+			Set(Joint.RightPaw,-54*jump-5); Set(Joint.RightReach,0.92f);
+			Set(Joint.RightShoulderInset,8); Set(Joint.TailTip,24*jump-13*land);
+			Set(Joint.Turn,10*Look.X*follow); Set(Joint.GazeX,Look.X*follow); Set(Joint.GazeY,Look.Y*follow);
 		}
 
 		private void Play()

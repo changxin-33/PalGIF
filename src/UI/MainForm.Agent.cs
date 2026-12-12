@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.IO;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Newtonsoft.Json.Linq;
 using PalGIF.Automation;
@@ -17,16 +18,16 @@ namespace PalGIF.UI
 			Activate();
 		}
 
-		private JObject DispatchDesktopCommand(string name, JObject args, CancellationToken token)
+		private Task<JObject> DispatchDesktopCommand(string name, JObject args, CancellationToken token)
 		{
-			return (JObject)Invoke(new Func<JObject>(() =>
+			return (Task<JObject>)Invoke(new Func<Task<JObject>>(() =>
 			{
 				token.ThrowIfCancellationRequested();
 				return HandleDesktopCommand(name, args);
 			}));
 		}
 
-		private JObject HandleDesktopCommand(string name, JObject args)
+		private async Task<JObject> HandleDesktopCommand(string name, JObject args)
 		{
 			ToolCatalog.Validate(name, args);
 			switch (name)
@@ -55,15 +56,15 @@ namespace PalGIF.UI
 					if (args["gif_colors"] != null) gifCompressionBox.SelectedIndex = Array.IndexOf(new[] {256, 128, 64, 32}, (int)args["gif_colors"]);
 					if (args["hide_window"] != null) hideWhileRecording.Checked = (bool)args["hide_window"];
 					if (args["hide_cursor"] != null) hideCursorWhileRecording.Checked = (bool)args["hide_cursor"];
-					StartRecording(path, (bool?)args["copy_to_clipboard"] ?? false, true);
+					await StartRecording(path, (bool?)args["copy_to_clipboard"] ?? false, true);
 					return RecordingStatus();
 
 				case "stop_recording":
 					string id = (string)args["recording_id"];
 					if (id != null && id == (string)lastRecording?["recording_id"]) return lastRecording;
-					if (!captureTimer.Enabled || session == null) throw new InvalidOperationException("当前没有正在进行的录制。");
+					if (session == null) throw new InvalidOperationException("当前没有正在进行的录制。");
 					if (id != null && id != session.Id) throw new InvalidOperationException("录制 ID 与当前会话不符。");
-					return StopRecording();
+					return await StopRecording();
 				default: throw new ArgumentException("未知桌面命令。");
 			}
 		}
@@ -73,8 +74,8 @@ namespace PalGIF.UI
 			["state"] = captureTimer.Enabled ? "recording" : session != null || startingRecording ? "busy" : "idle",
 			["minimized"] = WindowState == FormWindowState.Minimized, ["global_stop_available"] = stopHotKeyRegistered,
 			["recording_id"] = session?.Id, ["output_path"] = session?.OutputPath,
-			["elapsed_ms"] = session == null ? 0 : clock.ElapsedMilliseconds,
-			["captured_frames"] = session == null ? 0 : captureFrame,
+			["elapsed_ms"] = session?.Capture?.ElapsedMilliseconds ?? 0,
+			["captured_frames"] = session?.Capture?.Count ?? 0,
 			["settings"] = new JObject
 			{
 				["region"] = MediaTools.Bounds(CaptureRegion), ["format"] = formatBox.SelectedIndex == 0 ? "gif" : "mp4",

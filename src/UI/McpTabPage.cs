@@ -16,13 +16,16 @@ namespace PalGIF.UI
 		private readonly Label status = new Label { AutoSize = true, Anchor = AnchorStyles.Left };
 		private readonly Label hint = new Label { Dock = DockStyle.Fill };
 		private readonly Button toggle;
-		private readonly Func<string, JObject, CancellationToken, JObject> desktopCommand;
+		private readonly Func<string, JObject, CancellationToken, Task<JObject>> desktopCommand;
 		internal event Action<bool> RunningChanged;
+		internal event Action ExportCompleted;
+		internal event Action<bool> ConversionChanged;
 		private McpServer server;
+		private Task starting = Task.CompletedTask;
 		private Task stopping = Task.CompletedTask;
 
 		internal McpTabPage(Panel mascotCorner, Size inset, Button primary, Button compact,
-			Func<string, JObject, CancellationToken, JObject> desktopCommand)
+			Func<string, JObject, CancellationToken, Task<JObject>> desktopCommand)
 		{
 			this.desktopCommand = desktopCommand;
 			Text = "MCP";
@@ -43,7 +46,7 @@ namespace PalGIF.UI
 			var help = ButtonStyle.CreateHelpButton(compact.Size);
 			help.Anchor = AnchorStyles.Right;
 			help.Margin = Padding.Empty;
-			help.Click += (s, e) => HelpDialog.ShowFor(FindForm(), HelpTopic.Mcp);
+			help.Click += (s, e) => ((MainForm)FindForm()).ShowHelp(HelpTopic.Mcp);
 			layout.Controls.Add(heading, 0, 0);
 			layout.Controls.Add(help, 1, 0);
 
@@ -92,7 +95,11 @@ namespace PalGIF.UI
 			toggle.Click += async (s, e) =>
 			{
 				if (server != null) await StopServiceAsync();
-				else StartService();
+				else
+				{
+					starting = StartServiceAsync();
+					await starting;
+				}
 			};
 			var copy = ButtonStyle.Secondary.CreateLike(compact, "复制地址");
 			copy.Margin = Padding.Empty;
@@ -119,36 +126,50 @@ namespace PalGIF.UI
 
 		private void UpdateAddress() => address.Text = $"http://127.0.0.1:{(int)port.Value}/mcp";
 
-		private void StartService()
+		private async Task StartServiceAsync()
 		{
+			int listenPort = (int)port.Value;
+			toggle.Enabled = port.Enabled = false;
+			status.Text = "正在启动";
+			hint.Text = "正在启动本地 MCP 服务。";
 			try
 			{
-				server = new McpServer((int)port.Value, desktopCommand);
-				status.Text = "运行中";
-				hint.Text = "Agent 可通过上方地址连接。";
-				port.Enabled = false;
-				toggle.Text = "停止服务";
-				RunningChanged?.Invoke(true);
+				// Kestrel loads its dependencies and binds the port synchronously.
+				var ui = SynchronizationContext.Current;
+				server = await Task.Run(() => new McpServer(listenPort, desktopCommand,
+					() => ui.Post(_ => ExportCompleted?.Invoke(), null),
+					active => ui.Post(_ => ConversionChanged?.Invoke(active), null)));
 			}
 			catch (Exception ex)
 			{
 				status.Text = "启动失败";
 				hint.Text = ex.GetBaseException().Message;
+				toggle.Enabled = port.Enabled = true;
+				return;
 			}
+			if (!stopping.IsCompleted) return;
+			status.Text = "运行中";
+			hint.Text = "Agent 可通过上方地址连接。";
+			toggle.Text = "停止服务";
+			toggle.Enabled = true;
+			RunningChanged?.Invoke(true);
 		}
 
 		internal Task StopServiceAsync()
 		{
-			if (server == null) return stopping;
-			var active = server;
-			server = null;
+			if (!stopping.IsCompleted || (starting.IsCompleted && server == null)) return stopping;
 			toggle.Enabled = false;
 			status.Text = "正在停止";
-			return stopping = FinishStop(active);
+			return stopping = FinishStop();
 		}
 
-		private async Task FinishStop(McpServer active)
+		private async Task FinishStop()
 		{
+			// Closing the window can request a stop before the listener is ready.
+			await starting;
+			if (server == null) return;
+			var active = server;
+			server = null;
 			try { await active.StopAsync(); hint.Text = "可调整端口并重新启动。"; }
 			catch (Exception ex) { hint.Text = ex.GetBaseException().Message; }
 			status.Text = "已停止";
