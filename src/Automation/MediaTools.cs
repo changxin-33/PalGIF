@@ -18,7 +18,8 @@ namespace PalGIF.Automation
 		};
 
 		internal static async Task<JObject> Call(string name, JObject args, CancellationToken token,
-			Func<string, JObject, CancellationToken, JObject> desktopCommand)
+			Func<string, JObject, CancellationToken, Task<JObject>> desktopCommand, Action exportCompleted,
+			Action<bool> conversionChanged)
 		{
 			ToolCatalog.Validate(name, args);
 			switch (name)
@@ -28,7 +29,7 @@ namespace PalGIF.Automation
 				case "stop_recording":
 					// Once dispatched, a recording command may already have taken effect.
 					token.ThrowIfCancellationRequested();
-					return desktopCommand(name, args, token);
+					return await desktopCommand(name, args, token);
 				case "list_monitors":
 					return new JObject { ["monitors"] = new JArray(Screen.AllScreens.Select(s => new JObject
 					{
@@ -62,8 +63,17 @@ namespace PalGIF.Automation
 				from = boundaries[first - 1];
 				until = boundaries[last];
 			}
-			await media.Export(output, from, until, (int?)args["output_percent"] ?? 100,
-				(int?)args["gif_fps"] ?? 12, (int?)args["bitrate_kbps"] ?? 4000, token, null, overwrite: false);
+			if (!trim) conversionChanged(true);
+			try
+			{
+				await media.Export(output, from, until, (int?)args["output_percent"] ?? 100,
+					(int?)args["gif_fps"] ?? 12, (int?)args["bitrate_kbps"] ?? 4000, token, null, overwrite: false);
+			}
+			finally
+			{
+				if (!trim) conversionChanged(false);
+			}
+			exportCompleted();
 			return new JObject { ["output_path"] = output, ["size_bytes"] = new FileInfo(output).Length,
 				["source_duration_ms"] = TimeSpan.FromTicks(until - from).TotalMilliseconds };
 		}

@@ -44,7 +44,7 @@ namespace PalGIF.Mascot
 			196,123,195,128,193,132, 199,127,208,126,212,131,
 			217,138,211,147,201,150, 207,157,209,168,203,170,
 			195,173,184,167,180,157, 175,161,171,164,167,166,
-			164,186,160,212,156,233, 152,248,153,266,152,282);
+			164,186,160,212,156,233, 148,248,142,266,141,282);
 		private static readonly PointF[] SideStripe = Points(
 			102,168, 106,170,109,169,111,169, 108,178,104,209,95,236,
 			87,248,75,264,71,282, 67,282,66,271,71,257, 84,222,95,192,102,168);
@@ -65,8 +65,9 @@ namespace PalGIF.Mascot
 			32,-46, 44,-50,58,-45,67,-41, 72,-32,70,-15,61,-4,
 			61,-10,60,-13,59,-15, 56,-17,49,-18,47,-20,
 			47,-25,50,-31,48,-36, 44,-40,38,-43,32,-46);
+		// Keep the inner edge behind the chest throughout the tail swing.
 		private static readonly PointF[] Tail = Points(
-			152,282, 142,271,140,241,144,232, 158,219,179,212,198,220,
+			124,282, 124,264,125,245,141,232, 157,219,179,212,198,220,
 			189,228,184,239,183,253, 182,264,181.5f,274,181,282);
 		// The open ends blend into the chest; only the sides and tip are inked.
 		private static readonly PointF[] LeftPaw = Points(
@@ -74,6 +75,12 @@ namespace PalGIF.Mascot
 			0,39,5,36,6,32, 8,25,9,18,9.5f,13);
 		private static readonly PointF[] LeftWrist = Points(
 			9.5f,13, 11,6,11,1,7,-1, 2,-6,-3,-3,-8,6);
+		// The open ends of a lifted paw sit on its moving attachment point.
+		private static readonly PointF[] RaisedPaw = Points(
+			-10,0, -11,6,-11,13,-10,20, -9,26,-6,30,0,30,
+			6,30,9,26,10,20, 11,13,11,6,10,0);
+		private static readonly PointF[] RaisedWrist = Points(
+			10,0, 9,-4,6,-6,0,-6, -6,-6,-9,-4,-10,0);
 		private static readonly PointF[] RightPaw = Points(
 			-10,8, -12,13,-14,21,-14,26, -14,33,-11,37,-7,36,
 			-1,36,4,29,7,22, 9,17,10,12,10,7);
@@ -137,6 +144,9 @@ namespace PalGIF.Mascot
 			return Rotate(p,152,ChestBase,(V(Joint.TailBase)*0.25f+V(Joint.TailTip)*w*0.38f)*w);
 		}
 
+		private static PointF Blend(PointF from,PointF to,float amount) =>
+			new PointF(Mix(from.X,to.X,amount),Mix(from.Y,to.Y,amount));
+
 		private Matrix BodyTransform(Size size)
 		{
 			float scale=Math.Min(size.Width/280f,size.Height/294f);
@@ -171,17 +181,40 @@ namespace PalGIF.Mascot
 			using (var bust=new GraphicsPath())
 			using (var tail=new GraphicsPath())
 			{
-				bust.AddBeziers(Array.ConvertAll(Bust, Spine));
+				var body=Array.ConvertAll(Bust,Spine);
+				bust.AddBeziers(body);
 				// Fill to the same lower crop as the torso, leaving the root open.
 				tail.AddBeziers(Array.ConvertAll(Tail, TailBone));
+				ink.StartCap=LineCap.Flat;
 				Paint(g,tail,Blue,ink);
+				ink.StartCap=LineCap.Round;
 				DrawEar(g,99,100,6+V(Joint.LeftEar),LeftEar,LeftEarCap,ink);
 				DrawEar(g,174,97,4-V(Joint.RightEar),RightEar,RightEarCap,ink);
 				DrawBust(g,ink,bust);
 				DrawFace(g);
-				DrawPaw(g,Spine(new PointF(110,210)),LeftPaw,LeftWrist,V(Joint.LeftPaw),V(Joint.LeftReach),ink,bust);
-				DrawRightPaw(g,ink,bust);
-				DrawProps(g,ink);
+				// Anchor the paws to the chest without reshaping the torso to fit the viewfinder.
+				float finder=Clamp(V(Joint.Finder));
+				var chest=Spine(new PointF(137,205));
+				// Compensate for the wrist rotating over its pivot so the root rises with the tip.
+				chest.Y+=10*finder*(1-finder);
+				const float pawOffset=22;
+				var left=Blend(Spine(new PointF(110,210)),new PointF(chest.X-pawOffset,chest.Y),finder);
+				var right=Blend(Spine(RightShoulder),new PointF(chest.X+pawOffset,chest.Y),finder);
+				float keyboard=Clamp(V(Joint.Keyboard));
+				if (keyboard>0.01f)
+				{
+					float tap=V(Joint.Typing);
+					DrawKeyboard(g,keyboard,tap);
+					left=Blend(left,new PointF(108,211+14*tap),keyboard);
+					right=Blend(right,TypingShoulder(body,tap),keyboard);
+				}
+				DrawPaw(g,left,PosePaw(LeftPaw,RaisedPaw,finder),PosePaw(LeftWrist,RaisedWrist,finder),
+					V(Joint.LeftPaw),V(Joint.LeftReach),ink,bust);
+				DrawRightPaw(g,right,ink,bust,finder);
+				// Reveal the viewfinder above the paws as they finish rising.
+				const float revealAt=0.85f;
+				if (finder>revealAt) DrawFinder(g,Spine(new PointF(129,170)),(finder-revealAt)/(1-revealAt));
+				DrawProps(g);
 			}
 			g.Restore(outer);
 		}
@@ -269,11 +302,25 @@ namespace PalGIF.Mascot
 		private static readonly int[] LensOffsets = { -32, 32 };
 		private static readonly PointF[] GlintPoints = Points(0,-10, 2,-3, 8,0, 2,2, 0,9, -2,2, -8,0, -2,-2);
 
-		private void DrawRightPaw(Graphics g, Pen ink, GraphicsPath bust)
+		private PointF TypingShoulder(PointF[] body,float tap)
 		{
-			var shoulder = Spine(RightShoulder);
+			// Slide the outer end of the paw along the chest's penultimate Bezier.
+			int i=body.Length-7;
+			float t=0.65f-0.22f*tap;
+			var a=Blend(body[i],body[i+1],t);
+			var b=Blend(body[i+1],body[i+2],t);
+			var c=Blend(body[i+2],body[i+3],t);
+			var edge=Blend(Blend(a,b,t),Blend(b,c,t),t);
+			var wrist=Rotate(RightPaw[RightPaw.Length-1],0,0,V(Joint.RightPaw));
+			float reach=Clamp(V(Joint.RightReach));
+			return new PointF(edge.X-wrist.X*reach,edge.Y-wrist.Y*reach);
+		}
+
+		private void DrawRightPaw(Graphics g, PointF shoulder, Pen ink, GraphicsPath bust, float finder)
+		{
 			float angle = V(Joint.RightPaw), reach = V(Joint.RightReach);
-			float push = Clamp(V(Joint.PushGlasses));
+			// Give the framing pose priority if the glasses gesture is still in progress.
+			float push = Clamp(V(Joint.PushGlasses)) * (1-finder);
 			if (push > 0.001f)
 			{
 				// Keep the gesture on the upper chest, below the cheek.
@@ -283,7 +330,9 @@ namespace PalGIF.Mascot
 				angle = Mix(angle, -138 + 0.5f * V(Joint.Tilt), push);
 				reach = Mix(reach, 1, push);
 			}
-			DrawPaw(g, shoulder, RightPaw, RightWrist, angle, reach, ink, bust);
+			// At the keyboard the chest already supplies the outline above the paw.
+			var wrist=V(Joint.Keyboard)>0.99f && push<0.001f ? null : PosePaw(RightWrist,RaisedWrist,finder);
+			DrawPaw(g,shoulder,PosePaw(RightPaw,RaisedPaw,finder),wrist,angle,reach,ink,bust);
 		}
 
 		private void DrawEar(Graphics g,float x,float y,float angle,PointF[] shape,PointF[] cap,Pen ink)
@@ -303,13 +352,29 @@ namespace PalGIF.Mascot
 			}
 		}
 
+		private static PointF[] PosePaw(PointF[] rest,PointF[] raised,float amount)
+		{
+			if (amount<0.001f) return rest;
+			if (amount>0.999f) return raised;
+			// Shorten the forearm at mid-lift without scaling the outline stroke.
+			float swing=4*amount*(1-amount);
+			float length=1-0.5f*swing*swing;
+			var points=new PointF[rest.Length];
+			for (int i=0;i<points.Length;i++)
+			{
+				points[i]=Blend(rest[i],raised[i],amount);
+				points[i].Y*=length;
+			}
+			return points;
+		}
+
 		private void DrawPaw(Graphics g,PointF shoulder,PointF[] outline,PointF[] wrist,float angle,float reach,Pen ink,GraphicsPath bust)
 		{
 			reach=Clamp(reach);
 			if (reach<0.01f) return;
 			using (var transform=new Matrix())
 			using (var paw=new GraphicsPath())
-			using (var root=new GraphicsPath())
+			using (var root=wrist==null ? null : new GraphicsPath())
 			{
 				transform.Translate(shoulder.X,shoulder.Y);
 				transform.Rotate(angle);
@@ -317,6 +382,12 @@ namespace PalGIF.Mascot
 				var s=g.Save();
 				g.MultiplyTransform(transform);
 				paw.AddBeziers(outline);
+				if (root==null)
+				{
+					Paint(g,paw,Snow,ink);
+					g.Restore(s);
+					return;
+				}
 				root.AddBeziers(wrist);
 				using (var fill=(GraphicsPath)paw.Clone())
 				{
@@ -341,11 +412,168 @@ namespace PalGIF.Mascot
 			Patch(g,Heart,color); g.Restore(s);
 		}
 
-		private void DrawProps(Graphics g,Pen ink)
+		private static readonly Color Ice=Color.FromArgb(0,210,243);
+
+		private void DrawFinder(Graphics g,PointF center,float finder)
 		{
-			float camera=Clamp(V(Joint.Camera)), finder=Clamp(V(Joint.Finder)), hearts=Clamp(V(Joint.Hearts));
-			PointF shoulder=Spine(RightShoulder);
-			PointF hand=Rotate(new PointF(shoulder.X-4,shoulder.Y+37),shoulder.X,shoulder.Y,V(Joint.RightPaw));
+			var state=g.Save();
+			g.TranslateTransform(center.X,center.Y);
+			float scale=0.56f*finder;
+			g.ScaleTransform(scale,scale);
+			// Keep the bottom corners on the paw tips as the frame grows upward.
+			const int halfWidth=55, halfHeight=32, bottom=23;
+			g.TranslateTransform(0,bottom-halfHeight);
+			var color=Color.FromArgb((int)(255*finder),Ice);
+			using (var dots=new Pen(color,2.4f) { DashStyle=DashStyle.Dot, DashCap=DashCap.Round })
+			using (var glow=new Pen(Color.FromArgb((int)(42*finder),Ice),9))
+			using (var corner=new Pen(color,6))
+			using (var marks=new GraphicsPath())
+			{
+				g.DrawRectangle(dots,-halfWidth,-halfHeight,2*halfWidth,2*halfHeight);
+				for (int i=0;i<4;i++)
+				{
+					int dx=i%2==0?-1:1, dy=i<2?-1:1;
+					marks.StartFigure();
+					marks.AddLine((halfWidth-13)*dx,halfHeight*dy,halfWidth*dx,halfHeight*dy);
+					marks.AddLine(halfWidth*dx,halfHeight*dy,halfWidth*dx,(halfHeight-10)*dy);
+				}
+				g.DrawPath(glow,marks);
+				g.DrawPath(corner,marks);
+			}
+			float pulse=(float)Math.Sin(motion.Time*4);
+			DrawSpark(g,0,0,1+0.09f*pulse,color);
+			DrawSpark(g,-94,29,0.88f+0.17f*pulse,color);
+			DrawSpark(g,94,68,0.9f-0.17f*pulse,color);
+			g.Restore(state);
+		}
+
+		private static void DrawSpark(Graphics g,float x,float y,float scale,Color color)
+		{
+			var state=g.Save();
+			g.TranslateTransform(x,y);
+			g.ScaleTransform(scale,scale);
+			using (var brush=new SolidBrush(color)) g.FillPolygon(brush,GlintPoints);
+			g.Restore(state);
+		}
+
+		private static readonly PointF[] QuestionHook=Points(
+			-22,-17, -15,-38,20,-38,21,-15, 22,4,0,4,0,20);
+
+		private void DrawQuestion(Graphics g,float scale)
+		{
+			var state=g.Save();
+			float bob=(float)Math.Sin(motion.Time*3.2);
+			g.TranslateTransform(246,101+HeadOffset.Y+3*bob);
+			g.RotateTransform(6+3*bob);
+			g.ScaleTransform(scale,scale);
+			using (var border=Stroke(Ink,13))
+			using (var fill=Stroke(Snow,8))
+			{
+				g.DrawBeziers(border,QuestionHook);
+				g.DrawBeziers(fill,QuestionHook);
+			}
+			Ellipse(g,Ink,-7,30,14,14);
+			Ellipse(g,Snow,-4.5f,32.5f,9,9);
+			g.Restore(state);
+		}
+
+		private static readonly PointF[] Keyboard = Points(
+			-53,-16, -51,-20,-49,-20,-44,-20,  -14,-20,14,-20,44,-20,
+			49,-20,51,-20,53,-16,  56,-9,60,0,63,9,  64,14,61,16,56,16,
+			20,16,-20,16,-56,16,  -61,16,-64,14,-63,9,  -60,0,-56,-9,-53,-16);
+
+		private static void DrawKeyboard(Graphics g,float amount,float tap)
+		{
+			var state=g.Save();
+			g.TranslateTransform(130,262+48*(1-amount));
+			using (var edge=Stroke(Ink,3))
+			{
+				g.TranslateTransform(0,5);
+				Patch(g,Keyboard,Ink,edge);
+				g.TranslateTransform(0,-5);
+				Patch(g,Keyboard,Blue,edge);
+			}
+			using (var key=Stroke(Snow,5))
+			{
+				for (int row=0;row<3;row++)
+					for (int col=-3;col<=3;col++)
+					{
+						// The mascot faces us, so the space bar goes on the far row.
+						if (row==0 && Math.Abs(col)==1) continue;
+						float halfWidth=row==0 && col==0 ? 16 : 3;
+						float x=col*(14+row*0.9f), y=row*10-12;
+						bool down=row==1 && ((col==-2 && tap>0.35f) || (col==1 && tap< -0.35f));
+						key.Color=down ? Ice : Snow;
+						g.DrawLine(key,x-halfWidth,y,x+halfWidth,y);
+					}
+			}
+			g.Restore(state);
+		}
+
+		private static readonly PointF[] Drop=Points(0,-14,-2,-8,-9,0,-9,5,
+			-9,17,9,17,9,5,9,0,2,-8,0,-14);
+
+		private void DrawSweat(Graphics g,float amount)
+		{
+			var state=g.Save();
+			using (var head=HeadTransform()) g.MultiplyTransform(head);
+			g.TranslateTransform(199,98+16*motion.SweatSlide);
+			g.ScaleTransform(amount,amount);
+			using (var pen=Stroke(Ink,2.4f)) Patch(g,Drop,Ice,pen);
+			Ellipse(g,Snow,-6,1,4,7);
+			g.Restore(state);
+		}
+
+		private static readonly PointF[] SleepLetter = Points(-8,-8,8,-8,-8,8,8,8);
+
+		private void DrawSleepLetters(Graphics g,float amount)
+		{
+			for (int i=0;i<3;i++)
+			{
+				double phase=(motion.Time/3.2+i/3d)%1;
+				float opacity=amount*(float)Math.Sin(phase*Math.PI);
+				var state=g.Save();
+				g.TranslateTransform(217+(float)phase*40,124-(float)phase*90);
+				g.RotateTransform(-10+8*(float)Math.Sin(phase*6.28));
+				float scale=0.45f+(float)phase;
+				g.ScaleTransform(scale,scale);
+				using (var outline=Stroke(Color.FromArgb((int)(255*opacity),Snow),8))
+				using (var line=Stroke(Color.FromArgb((int)(255*opacity),Navy),4))
+				{
+					g.DrawLines(outline,SleepLetter);
+					g.DrawLines(line,SleepLetter);
+				}
+				g.Restore(state);
+			}
+		}
+
+		private static void DrawSurprise(Graphics g,float amount)
+		{
+			var state=g.Save();
+			g.TranslateTransform(223,99);
+			g.ScaleTransform(amount,amount);
+			using (var edge=Stroke(Ink,10))
+			using (var flash=Stroke(Color.FromArgb(255,209,80),6))
+			{
+				for (int i=0;i<3;i++)
+				{
+					g.RotateTransform(i==0 ? -38 : 31);
+					int end=i==1 ? 44 : 34;
+					g.DrawLine(edge,16,0,end,0);
+					g.DrawLine(flash,16,0,end,0);
+				}
+			}
+			g.Restore(state);
+		}
+
+		private void DrawProps(Graphics g)
+		{
+			if (V(Joint.Sweat)>0.02f) DrawSweat(g,V(Joint.Sweat));
+			if (V(Joint.Snooze)>0.01f) DrawSleepLetters(g,Clamp(V(Joint.Snooze)));
+			if (V(Joint.Surprise)>0.01f) DrawSurprise(g,V(Joint.Surprise));
+			float question=V(Joint.Question);
+			if (question>0.01f) DrawQuestion(g,question);
+			float camera=Clamp(V(Joint.Camera)), hearts=Clamp(V(Joint.Hearts));
 			if (camera>0.01f)
 			{
 				var s=g.Save(); g.TranslateTransform(205,ChestBase); g.ScaleTransform(camera,camera);
@@ -365,16 +593,6 @@ namespace PalGIF.Mascot
 				}
 				using (var light=new SolidBrush(Snow)) g.FillPolygon(light,Points(-5,-51,-5,-38,6,-44));
 				g.Restore(s);
-			}
-			if (finder>0.01f)
-			{
-				using (var mark=Stroke(Color.FromArgb((int)(235*finder),65,165,204),2.4f))
-					for (int i=0;i<4;i++)
-					{
-						int dx=i%2==0?-1:1, dy=i<2?-1:1;
-						float x=hand.X+32+dx*16, y=hand.Y-25+dy*12;
-						g.DrawLines(mark,new[]{new PointF(x-7*dx,y),new PointF(x,y),new PointF(x,y-6*dy)});
-					}
 			}
 			if (hearts>0.01f)
 				for (int i=0;i<3;i++)

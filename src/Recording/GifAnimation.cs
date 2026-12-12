@@ -38,28 +38,10 @@ namespace PalGIF.Recording
 				{
 					return null;
 				}
-				MemoryStream memoryStream = new MemoryStream();
-				memoryStream.Position = 0L;
-				byte[] @byte = this.m_Header.GetByte();
-				memoryStream.Write(@byte, 0, @byte.Length);
-				@byte = this.m_LogicalScreen.GetByte();
-				memoryStream.Write(@byte, 0, @byte.Length);
-				@byte = this.m_GlobalColorTable.GetByte();
-				memoryStream.Write(@byte, 0, @byte.Length);
-				@byte = this.m_ApplicationExtension.GetByte();
-				memoryStream.Write(@byte, 0, @byte.Length);
-				for (int num = 0; num != this.m_GraphicControlExtension.Count; num++)
-				{
-					@byte = this.m_GraphicControlExtension[num].GetByte();
-					memoryStream.Write(@byte, 0, @byte.Length);
-				}
-				for (int num2 = 0; num2 != this.m_ExtensionIntroducer.Count; num2++)
-				{
-					@byte = this.m_ExtensionIntroducer[num2].GetByte();
-					memoryStream.Write(@byte, 0, @byte.Length);
-				}
-				memoryStream.WriteByte(59);
-				return Image.FromStream(memoryStream);
+				var stream = new MemoryStream();
+				WriteFrames(stream, 0, ImageCount, true);
+				stream.Position = 0;
+				return Image.FromStream(stream);
 			}
 		}
 
@@ -232,6 +214,33 @@ namespace PalGIF.Recording
 			frame.DelayTime = (ushort)centiseconds;
 		}
 
+		// A patch becomes final as soon as the next change supplies its end time.
+		// Keep the global palette for later patches but release the compressed data.
+		internal void FlushScreenFrame(Stream output, bool complete)
+		{
+			WriteFrames(output, 0, ImageCount, complete);
+			m_GraphicControlExtension.Clear();
+		}
+
+		private void WriteFrames(Stream output, int start, int count, bool complete)
+		{
+			if (output.Position == 0)
+			{
+				foreach (var bytes in new[] { m_Header.GetByte(), m_LogicalScreen.GetByte(),
+					m_GlobalColorTable.GetByte(), m_ApplicationExtension.GetByte() })
+					output.Write(bytes, 0, bytes.Length);
+			}
+			for (int i = 0; i < count; i++)
+				m_GraphicControlExtension[start + i].WriteTo(output);
+			if (!complete) return;
+			foreach (var extension in m_ExtensionIntroducer)
+			{
+				var bytes = extension.GetByte();
+				output.Write(bytes, 0, bytes.Length);
+			}
+			output.WriteByte(0x3b);
+		}
+
 		public void AddImage(Image p_Image, ushort p_DelayTime, bool p_UserColorTable, GifAnimation.DisposalMethod p_Disposal)
 		{
 			GifAnimation.GraphicControlExtension graphicsControl = this.GetGraphicsControl(p_Image, p_DelayTime, p_UserColorTable, p_Disposal);
@@ -292,58 +301,17 @@ namespace PalGIF.Recording
 
 		public void SaveFile(string p_FileName)
 		{
-			if (this.m_GraphicControlExtension.Count == 0)
-			{
-				return;
-			}
-			using (var fileStream = new FileStream(p_FileName, FileMode.Create))
-			{
-				byte[] @byte = this.m_Header.GetByte();
-				fileStream.Write(@byte, 0, @byte.Length);
-				@byte = this.m_LogicalScreen.GetByte();
-				fileStream.Write(@byte, 0, @byte.Length);
-				@byte = this.m_GlobalColorTable.GetByte();
-				fileStream.Write(@byte, 0, @byte.Length);
-				@byte = this.m_ApplicationExtension.GetByte();
-				fileStream.Write(@byte, 0, @byte.Length);
-				for (int num = 0; num != this.m_GraphicControlExtension.Count; num++)
-				{
-					@byte = this.m_GraphicControlExtension[num].GetByte();
-					fileStream.Write(@byte, 0, @byte.Length);
-				}
-				for (int num2 = 0; num2 != this.m_ExtensionIntroducer.Count; num2++)
-				{
-					@byte = this.m_ExtensionIntroducer[num2].GetByte();
-					fileStream.Write(@byte, 0, @byte.Length);
-				}
-				fileStream.WriteByte(59);
-			}
+			if (ImageCount == 0) return;
+			using (var stream = new FileStream(p_FileName, FileMode.Create))
+				WriteFrames(stream, 0, ImageCount, true);
 		}
 
-		private Stream GetImage(Stream m_Stream, int p_Index)
+		private Stream GetImage(Stream stream, int index)
 		{
-			if (p_Index < 0 || p_Index > this.ImageCount)
-			{
-				return null;
-			}
-			m_Stream.Position = 0L;
-			byte[] @byte = this.m_Header.GetByte();
-			m_Stream.Write(@byte, 0, @byte.Length);
-			@byte = this.m_LogicalScreen.GetByte();
-			m_Stream.Write(@byte, 0, @byte.Length);
-			@byte = this.m_GlobalColorTable.GetByte();
-			m_Stream.Write(@byte, 0, @byte.Length);
-			@byte = this.m_ApplicationExtension.GetByte();
-			m_Stream.Write(@byte, 0, @byte.Length);
-			@byte = this.m_GraphicControlExtension[p_Index].GetByte();
-			m_Stream.Write(@byte, 0, @byte.Length);
-			for (int num = 0; num != this.m_ExtensionIntroducer.Count; num++)
-			{
-				@byte = this.m_ExtensionIntroducer[num].GetByte();
-				m_Stream.Write(@byte, 0, @byte.Length);
-			}
-			m_Stream.WriteByte(59);
-			return m_Stream;
+			if (index < 0 || index >= ImageCount) return null;
+			stream.Position = 0;
+			WriteFrames(stream, index, 1, true);
+			return stream;
 		}
 
 		public Image GetImage(int p_Index)
@@ -1039,20 +1007,12 @@ namespace PalGIF.Recording
 				}
 			}
 
-			public byte[] GetByte()
+			internal void WriteTo(Stream output)
 			{
-				byte[] @byte = this._Image.GetByte();
-				byte[] array = new byte[8 + @byte.Length];
-				array[0] = this._Header[0];
-				array[1] = this._Header[1];
-				array[2] = this._BlockSize;
-				array[3] = this._BitArray[0];
-				array[4] = this._DelayTime[0];
-				array[5] = this._DelayTime[1];
-				array[6] = this._TransparentColorIndex;
-				array[7] = this._BlockEnd;
-				Array.Copy(@byte, 0, array, 8, @byte.Length);
-				return array;
+				var header = new[] { _Header[0], _Header[1], _BlockSize, _BitArray[0],
+					_DelayTime[0], _DelayTime[1], _TransparentColorIndex, _BlockEnd };
+				output.Write(header, 0, header.Length);
+				_Image.WriteTo(output);
 			}
 
 			public Point Point
@@ -1267,33 +1227,14 @@ namespace PalGIF.Recording
 				}
 			}
 
-			public byte[] GetByte()
+			internal void WriteTo(Stream output)
 			{
-				int num = this._ColorTable.ColorTableList.Count * 3;
-				byte[] array = new byte[(long)(10 + num) + this._Lzw.Length];
-				array[0] = this._Header[0];
-				array[1] = this._Left[0];
-				array[2] = this._Left[1];
-				array[3] = this._Top[0];
-				array[4] = this._Top[1];
-				array[5] = this._Width[0];
-				array[6] = this._Width[1];
-				array[7] = this._Height[0];
-				array[8] = this._Height[1];
-				array[9] = this._BitArray[0];
-				int num2 = 10;
-				if (this.PixelNumb != 0)
-				{
-					for (int num3 = 0; num3 != this._ColorTable.ColorTableList.Count; num3++)
-					{
-						array[num2] = this._ColorTable.ColorTableList[num3].R;
-						array[num2 + 1] = this._ColorTable.ColorTableList[num3].G;
-						array[num2 + 2] = this._ColorTable.ColorTableList[num3].B;
-						num2 += 3;
-					}
-				}
-				Array.Copy(this._Lzw.GetBuffer(), 0, array, num2, this._Lzw.Length);
-				return array;
+				var header = new[] { _Header[0], _Left[0], _Left[1], _Top[0], _Top[1],
+					_Width[0], _Width[1], _Height[0], _Height[1], _BitArray[0] };
+				output.Write(header, 0, header.Length);
+				var colors = _ColorTable.GetByte();
+				output.Write(colors, 0, colors.Length);
+				_Lzw.WriteTo(output);
 			}
 
 			private byte[] _Header = new byte[]

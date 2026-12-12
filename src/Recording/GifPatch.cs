@@ -52,14 +52,20 @@ namespace PalGIF.Recording
 		}
 
 		// Index only colors that actually occur, including transparent as a distinct entry.
-		internal static IReadableBitmapData TryIndex(int[] pixels, Size size, int limit)
+		internal static IReadableBitmapData TryIndex(int[] pixels, Size size, int limit, ref byte[] indices)
 		{
-			var indices = new byte[size.Width * size.Height];
+			int length = size.Width * size.Height;
+			if (indices.Length < length) indices = new byte[length];
 			var lookup = new Dictionary<int, byte>(limit);
 			var colors = new List<Color32>(limit);
-			for (int i = 0; i < indices.Length; i++)
+			for (int i = 0; i < length; i++)
 			{
 				int rgb = pixels[i];
+				if (i > 0 && rgb == pixels[i - 1])
+				{
+					indices[i] = indices[i - 1];
+					continue;
+				}
 				if (!lookup.TryGetValue(rgb, out byte index))
 				{
 					if (colors.Count == limit) return null;
@@ -69,6 +75,11 @@ namespace PalGIF.Recording
 				}
 				indices[i] = index;
 			}
+			return CreateIndexed(indices, size, colors);
+		}
+
+		private static IReadableBitmapData CreateIndexed(byte[] indices, Size size, List<Color32> colors)
+		{
 			// Some decoders interpret an identity grayscale table as luminance and then
 			// ignore later local palettes. Keep those colors, with explicit non-identity indices.
 			if (colors.Count > 1 && IsGrayRamp(colors))
@@ -77,7 +88,7 @@ namespace PalGIF.Recording
 				var first = colors[0];
 				colors[0] = colors[last];
 				colors[last] = first;
-				for (int i = 0; i < indices.Length; i++)
+				for (int i = 0; i < size.Width * size.Height; i++)
 				{
 					if (indices[i] == 0) indices[i] = last;
 					else if (indices[i] == last) indices[i] = 0;
@@ -97,17 +108,32 @@ namespace PalGIF.Recording
 			return true;
 		}
 
-		internal static void Quantize(int[] pixels, Size size, int limit)
+		internal static IReadableBitmapData Quantize(int[] pixels, Size size, int limit, byte[] indices)
 		{
 			using (var source = BitmapDataFactory.CreateBitmapData(pixels, size, size.Width * 4, KnownPixelFormat.Format32bppArgb))
 			using (var indexed = source.Clone(KnownPixelFormat.Format8bppIndexed, OptimizedPaletteQuantizer.Wu(limit)))
 			{
+				// Map palette entries once instead of hashing every quantized pixel again.
+				var remap = new int[256];
+				var colors = new List<Color32>(limit);
+				int pos = 0;
 				for (int y = 0; y < size.Height; y++)
 				{
 					var row = indexed[y];
-					for (int x = 0; x < size.Width; x++)
-						pixels[y * size.Width + x] = row.GetColor32(x).ToArgb();
+					for (int x = 0; x < size.Width; x++, pos++)
+					{
+						int entry = row.GetColorIndex(x);
+						if (remap[entry] == 0)
+						{
+							colors.Add(indexed.Palette[entry]);
+							remap[entry] = colors.Count;
+						}
+						byte index = (byte)(remap[entry] - 1);
+						indices[pos] = index;
+						pixels[pos] = colors[index].ToArgb();
+					}
 				}
+				return CreateIndexed(indices, size, colors);
 			}
 		}
 	}

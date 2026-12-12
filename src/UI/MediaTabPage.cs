@@ -12,10 +12,10 @@ namespace PalGIF.UI
 	internal sealed class MediaTabPage : TabPage
 	{
 		private readonly bool editing;
-		private readonly Func<string> recentRecording;
+		private readonly Func<MediaSource> recentRecording;
 		private readonly FlowLayoutPanel tools = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty };
 		private readonly Button recent;
-		private readonly Label source = new Label { Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
+		private readonly Label source = new Label { Dock = DockStyle.Fill, Height = 28, Visible = false, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
 		private readonly PictureBox preview = new PictureBox { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.FromArgb(244, 247, 249) };
 		private readonly NumericUpDown start = TimeBox();
 		private readonly NumericUpDown end = TimeBox();
@@ -38,8 +38,10 @@ namespace PalGIF.UI
 		private Task previewTask = Task.CompletedTask;
 		private Task operationTask = Task.CompletedTask;
 		internal Task Pending => Task.WhenAll(operationTask, previewTask);
+		internal event Action ExportCompleted;
+		internal event Action<bool> ExportStateChanged;
 
-		internal MediaTabPage(bool editing, Func<string> recentRecording, Panel mascotCorner, Size inset,
+		internal MediaTabPage(bool editing, Func<MediaSource> recentRecording, Panel mascotCorner, Size inset,
 			Button primary, Button secondary, Button compact)
 		{
 			this.editing = editing;
@@ -57,7 +59,7 @@ namespace PalGIF.UI
 			var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5 };
 			layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 			layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-			layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
+			layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 			layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 			for (int i = 0; i < 2; i++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 			Controls.Add(layout);
@@ -69,21 +71,23 @@ namespace PalGIF.UI
 			open.Margin = new Padding(0, 0, inset.Width, 0);
 			recent.Margin = Padding.Empty;
 			open.Click += (s,e) => ChooseFile();
-			recent.Click += (s,e) => LoadFile(recentRecording());
+			recent.Click += (s,e) => LoadSource(recentRecording());
 			tools.Controls.AddRange(new Control[] { open, recent });
 			var header = new TableLayoutPanel {
-				Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty
+				Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 1, Margin = new Padding(0, 0, 0, inset.Height)
 			};
 			header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 			header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 			var help = ButtonStyle.CreateHelpButton(compact.Size);
 			help.Anchor = AnchorStyles.Right;
 			help.Margin = Padding.Empty;
-			help.Click += (s,e) => HelpDialog.ShowFor(FindForm(), editing ? HelpTopic.Editing : HelpTopic.Conversion);
+			help.Click += (s,e) => ((MainForm)FindForm()).ShowHelp(editing ? HelpTopic.Editing : HelpTopic.Conversion);
 			header.Controls.Add(tools, 0, 0);
 			header.Controls.Add(help, 1, 0);
 			layout.Controls.Add(header, 0, 0);
+			source.Margin = preview.Margin = Padding.Empty;
 			layout.Controls.Add(source, 0, 1);
+			preview.Paint += PaintDropHint;
 			layout.Controls.Add(preview, 0, 2);
 			var footer = new TableLayoutPanel {
 				Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 3,
@@ -125,8 +129,14 @@ namespace PalGIF.UI
 			start.ValueChanged += (s,e) => RefreshState();
 			end.ValueChanged += (s,e) => RefreshState();
 			Enter += (s,e) => RefreshState();
-			source.Text = "可将一个 GIF 或 MP4 文件拖入此页";
 			RefreshState();
+		}
+
+		private void PaintDropHint(object sender, PaintEventArgs e)
+		{
+			if (preview.Image == null)
+				TextRenderer.DrawText(e.Graphics, "可将一个 GIF 或 MP4 文件拖入此页", preview.Font, preview.ClientRectangle,
+					Color.FromArgb(82, 101, 116), TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
 		}
 
 		private static NumericUpDown TimeBox() => new NumericUpDown { DecimalPlaces = 3, Increment = 0.1m, Width = 94 };
@@ -178,7 +188,7 @@ namespace PalGIF.UI
 			bool ready = document != null;
 			bool busy = operation != null;
 			tools.Enabled = !busy;
-			recent.Enabled = File.Exists(recentRecording());
+			recent.Enabled = recentRecording()?.Available == true;
 			settings.Enabled = ready && !busy;
 			if (editing)
 			{
@@ -187,7 +197,7 @@ namespace PalGIF.UI
 			}
 			rate.Visible = rateLabel.Visible = ready && !GifOutput;
 			fps.Visible = fpsLabel.Visible = ready && !editing && GifOutput;
-			save.Text = editing ? "导出编辑结果" : ready ? "转换为 " + (GifOutput ? "GIF" : "MP4") : "转换";
+			save.Text = editing ? "导出" : ready ? "转换为 " + (GifOutput ? "GIF" : "MP4") : "转换";
 			save.Enabled = ready && !busy && (!editing || start.Value < end.Value);
 			cancel.Visible = busy;
 		}
@@ -215,12 +225,14 @@ namespace PalGIF.UI
 			return files[0];
 		}
 
-		internal void LoadFile(string path)
+		internal void LoadFile(string path) => LoadSource(new MediaSource(path));
+
+		private void LoadSource(MediaSource input)
 		{
 			Run(async token =>
 			{
 				status.Text = "正在读取…";
-				var next = await Task.Run(() => MediaDocument.Open(path), token);
+				var next = await Task.Run(() => MediaDocument.OpenSource(input), token);
 				var frames = editing ? await Task.Run(() => next.ReadFrameBoundaries(token), token) : null;
 				await ShowFrame(next, 0, token);
 				document = next;
@@ -232,7 +244,8 @@ namespace PalGIF.UI
 				start.Value = end.Value = 0;
 				start.Maximum = end.Maximum = next.DurationTicks / (decimal)TimeSpan.TicksPerSecond;
 				end.Value = end.Maximum;
-				source.Text = Path.GetFileName(path) + "   " + next.Size.Width + "×" + next.Size.Height + "   " + end.Value.ToString("0.###") + " 秒";
+				source.Text = input.FileName + "   " + next.Size.Width + "×" + next.Size.Height + "   " + end.Value.ToString("0.###") + " 秒";
+				source.Visible = true;
 				status.Text = editing ? "" : (next.IsGif ? "GIF → MP4" : "MP4 → GIF");
 			});
 		}
@@ -283,8 +296,8 @@ namespace PalGIF.UI
 			using (var dialog = new SaveFileDialog
 			{
 				Filter = ext.ToUpperInvariant() + " 文件|*." + ext, DefaultExt = ext, AddExtension = true,
-				InitialDirectory = Path.GetDirectoryName(document.FilePath),
-				FileName = Path.GetFileNameWithoutExtension(document.FilePath) + (editing ? "-编辑." : "-转换.") + ext
+				InitialDirectory = Path.GetDirectoryName(document.Source.FilePath) ?? string.Empty,
+				FileName = Path.GetFileNameWithoutExtension(document.Source.FileName) + (editing ? "-编辑." : "-转换.") + ext
 			})
 			{
 				if (dialog.ShowDialog(this) != DialogResult.OK) return;
@@ -306,8 +319,17 @@ namespace PalGIF.UI
 			{
 				status.Text = "正在导出…";
 				var progress = new Progress<int>(p => { if (operation?.Token == token && !token.IsCancellationRequested) percentDone.Text = p + "%"; });
-				await Task.Run(() => document.Export(destination, from, to, percent, frameRate, bitrate, token, progress), token);
+				ExportStateChanged?.Invoke(true);
+				try
+				{
+					await Task.Run(() => document.Export(destination, from, to, percent, frameRate, bitrate, token, progress), token);
+				}
+				finally
+				{
+					ExportStateChanged?.Invoke(false);
+				}
 				status.Text = "已保存 " + Path.GetFileName(destination);
+				ExportCompleted?.Invoke();
 			});
 		}
 
