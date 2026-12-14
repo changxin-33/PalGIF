@@ -18,8 +18,8 @@ namespace PalGIF.UI
 				case HelpTopic.Recording:
 					Text = "PalGIF · 录制说明";
 					AddSection("选择区域", "默认录制整个主屏。点击“选择区域”，左键拖选范围或单击窗口，右键取消。");
-					AddSection("开始与停止", "选择 GIF 或 MP4，设置输出尺寸和帧率。按 F8 开始录制，按 F9 停止。");
-					AddSection("保存录制", "GIF 自动复制到剪贴板。将预览图拖到文件夹即可保存。MP4 在录制前选择保存位置。");
+					AddSection("开始与停止", "选择 GIF 或 MP4，设置输出尺寸和帧率。按 F8 开始录制，按 F9 停止。切换到其他程序或最小化后也可使用。");
+					AddSection("保存录制", "GIF 自动复制到剪贴板。将预览图拖到文件夹即可保存。录制 MP4 时，PalGIF 会先回到前台，请选择保存位置。");
 					break;
 				case HelpTopic.Editing:
 					Text = "PalGIF · 编辑说明";
