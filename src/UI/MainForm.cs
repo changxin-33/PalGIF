@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -17,7 +18,7 @@ namespace PalGIF.UI
 		{
 			this.InitializeComponent();
 			shortcutHints = new ToolTip(this.components);
-			shortcutHints.SetToolTip(startRecordingButton, "在录制页或主窗口最小化时按 F8 开始录制");
+			shortcutHints.SetToolTip(startRecordingButton, StartShortcutHint);
 			shortcutHints.SetToolTip(hideWhileRecording, "录制时最小化到任务栏，点击 PalGIF 图标可返回录制窗口");
 			this.Icon = Icon.ExtractAssociatedIcon(typeof(MainForm).Assembly.Location);
 			this.mascot = new ChilletMascot { Name = "chilletMascot", Dock = DockStyle.Fill };
@@ -34,6 +35,7 @@ namespace PalGIF.UI
 		private McpTabPage mcpPage;
 		private readonly ToolTip shortcutHints;
 		private const string AppTitle = "PalGIF";
+		private const string StartShortcutHint = "在录制页或切换到其他窗口后按 F8 开始录制";
 		private const string RepositoryUrl = "https://github.com/changxin-33/PalGIF";
 		private const int StopHotKeyId = 1;
 		private const int StartHotKeyId = 2;
@@ -58,19 +60,50 @@ namespace PalGIF.UI
 			return base.ProcessCmdKey(ref msg, keyData);
 		}
 
-		private void UpdateStartHotKey()
+		protected override void OnShown(EventArgs e)
 		{
-			if (shortcutHints == null || !IsHandleCreated || Disposing || IsDisposed) return;
-			if (WindowState != FormWindowState.Minimized || startingRecording || session != null)
+			base.OnShown(e);
+			while (!IsDisposed && !startingRecording && session == null)
+			{
+				var startError = UpdateStartHotKey();
+				var stopError = RegisterStopHotKey();
+				// Only reserve F9 while recording.
+				ReleaseStopHotKey();
+				if (startError == null && stopError == null) return;
+
+				var message = (startError == null ? "" : startError + "\n") +
+					(stopError == null ? "" : stopError + "\n") +
+					"\n请在其他程序中释放相应快捷键后点击“重试”。\n点击“取消”可继续使用录制页的按钮。";
+				if (MessageBox.Show(this, message, "PalGIF · 全局快捷键不可用",
+					MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry) return;
+			}
+		}
+
+		private string RegisterShortcut(int id, Keys key, string action, out bool registered)
+		{
+			registered = NativeMethods.RegisterHotKey(Handle, id, NoRepeat, (uint)key);
+			if (registered) return null;
+			const int errorHotkeyAlreadyRegistered = 1409;
+			int error = Marshal.GetLastWin32Error();
+			return error == errorHotkeyAlreadyRegistered
+				? $"{key}（{action}）已被其他程序占用。"
+				: $"{key}（{action}）注册失败（Windows 错误 {error}）。";
+		}
+
+		private string UpdateStartHotKey()
+		{
+			if (shortcutHints == null || !IsHandleCreated || Disposing || IsDisposed) return null;
+			if (startingRecording || session != null)
 			{
 				ReleaseStartHotKey();
-				return;
+				return null;
 			}
-			if (startHotKeyRegistered) return;
-			startHotKeyRegistered = NativeMethods.RegisterHotKey(Handle, StartHotKeyId, NoRepeat, (uint)Keys.F8);
+			if (startHotKeyRegistered) return null;
+			var error = RegisterShortcut(StartHotKeyId, Keys.F8, "开始录制", out startHotKeyRegistered);
 			shortcutHints.SetToolTip(startRecordingButton, startHotKeyRegistered
-				? "在录制页或主窗口最小化时按 F8 开始录制"
-				: "F8 被其他程序占用，释放后重新最小化即可使用后台快捷键");
+				? StartShortcutHint
+				: error + "切回 PalGIF 再切出即可重试。");
+			return error;
 		}
 
 		private void ReleaseStartHotKey()
@@ -80,6 +113,12 @@ namespace PalGIF.UI
 			startHotKeyRegistered = false;
 		}
 
+		protected override void OnDeactivate(EventArgs e)
+		{
+			base.OnDeactivate(e);
+			UpdateStartHotKey();
+		}
+
 		protected override void OnResize(EventArgs e)
 		{
 			base.OnResize(e);
@@ -87,12 +126,13 @@ namespace PalGIF.UI
 			UpdateStartHotKey();
 		}
 
-		private void RegisterStopHotKey()
+		private string RegisterStopHotKey()
 		{
-			stopHotKeyRegistered = NativeMethods.RegisterHotKey(Handle, StopHotKeyId, NoRepeat, (uint)Keys.F9);
+			var error = RegisterShortcut(StopHotKeyId, Keys.F9, "停止录制", out stopHotKeyRegistered);
 			shortcutHints.SetToolTip(stopRecordingButton, stopHotKeyRegistered
 				? "按 F9 停止录制，可在其他窗口使用"
-				: "按 F9 停止录制（仅在 PalGIF 窗口内有效）");
+				: error + "请点击按钮停止录制。");
+			return error;
 		}
 
 		private void ReleaseStopHotKey()
@@ -122,7 +162,8 @@ namespace PalGIF.UI
 			const int wmHotKey = 0x0312;
 			if (m.Msg == wmHotKey && m.WParam.ToInt32() == StartHotKeyId)
 			{
-				if (startHotKeyRegistered && WindowState == FormWindowState.Minimized && Enabled)
+				if (startHotKeyRegistered && Enabled && NativeMethods.IsWindowEnabled(Handle) &&
+					(NativeMethods.GetForegroundWindow() != Handle || startRecordingButton.Visible))
 					StartRecordingClicked(this, EventArgs.Empty);
 				return;
 			}
@@ -217,6 +258,7 @@ namespace PalGIF.UI
 			{
 				if (path == null && formatBox.SelectedIndex == 1)
 				{
+					ActivateDesktop();
 					using (var dialog = new SaveFileDialog {
 						Filter = "MP4 视频 (*.mp4)|*.mp4", DefaultExt = "mp4", AddExtension = true,
 						FileName = "PalGIF-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".mp4",
