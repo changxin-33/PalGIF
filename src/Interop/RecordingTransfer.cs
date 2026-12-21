@@ -59,7 +59,7 @@ namespace PalGIF.Interop
 				if (source.InMemory)
 				{
 					writer.Write("data:image/gif;base64,");
-					// Avoid an additional full-size Base64 string on the x86 heap.
+					// Avoid allocating an additional full-size Base64 string.
 					using (var input = source.OpenRead())
 					{
 						byte[] chunk = new byte[3 * 8192];

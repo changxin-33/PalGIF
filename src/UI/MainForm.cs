@@ -12,6 +12,8 @@ using PalGIF.Mascot;
 
 namespace PalGIF.UI
 {
+	internal enum WorkspaceTab { Recording, Editing, Conversion, Compression, Mcp }
+
 	public partial class MainForm : Form
 	{
 		public MainForm()
@@ -31,7 +33,7 @@ namespace PalGIF.UI
 			this.InitializeTabs();
 		}
 
-		private MediaTabPage editPage, convertPage;
+		private MediaTabPage editPage, convertPage, compressPage;
 		private McpTabPage mcpPage;
 		private readonly ToolTip shortcutHints;
 		private const string AppTitle = "PalGIF";
@@ -160,20 +162,34 @@ namespace PalGIF.UI
 		protected override void WndProc(ref Message m)
 		{
 			const int wmHotKey = 0x0312;
-			if (m.Msg == wmHotKey && m.WParam.ToInt32() == StartHotKeyId)
+			if (m.Msg == wmHotKey && m.WParam == (IntPtr)StartHotKeyId)
 			{
 				if (startHotKeyRegistered && Enabled && NativeMethods.IsWindowEnabled(Handle) &&
 					(NativeMethods.GetForegroundWindow() != Handle || startRecordingButton.Visible))
 					StartRecordingClicked(this, EventArgs.Empty);
 				return;
 			}
-			if (m.Msg == wmHotKey && m.WParam.ToInt32() == StopHotKeyId)
+			if (m.Msg == wmHotKey && m.WParam == (IntPtr)StopHotKeyId)
 			{
 				if (stopHotKeyRegistered && captureTimer.Enabled && Enabled)
 					StopRecordingClicked(this, EventArgs.Empty);
 				return;
 			}
 			base.WndProc(ref m);
+		}
+
+		private sealed class RepositoryButton : Button
+		{
+			protected override void OnPaint(PaintEventArgs e)
+			{
+				// Skip the default button border and keep a keyboard focus cue.
+				e.Graphics.Clear(Parent.BackColor);
+				int side = Math.Min(Width, Height);
+				int left = (Width - side) / 2;
+				e.Graphics.DrawImage(Image, left, (Height - side) / 2, side, side);
+				if (Focused && ShowFocusCues)
+					e.Graphics.DrawLine(SystemPens.Highlight, left, Height - 1, left + side - 1, Height - 1);
+			}
 		}
 
 		private void InitializeTabs()
@@ -184,45 +200,44 @@ namespace PalGIF.UI
 			var headerFont = new Font(Font.FontFamily, Font.SizeInPoints + 3f, Font.Style, GraphicsUnit.Point);
 			var tabs = new TabControl {
 				Dock = DockStyle.Fill, Size = pageSize, Margin = Padding.Empty, Name = "workspaceTabs",
-				Font = headerFont, Padding = new Point(12, 7)
+				Font = headerFont, Padding = new Point(10, 7)
 			};
 			tabs.Disposed += (s,e) => headerFont.Dispose();
 			var cornerSize = new Size(pageSize.Width * 122 / 390, pageSize.Height * 124 / 465);
 			var inset = new Size(recordingLayout.Padding.Right, recordingLayout.Padding.Bottom);
-			var corners = new Panel[4];
+			var corners = new Panel[5];
 			for (int i = 0; i < corners.Length; i++)
 				corners[i] = new Panel { Size = cornerSize, Anchor = AnchorStyles.Bottom | AnchorStyles.Right, Margin = Padding.Empty };
 			recordingFooter.Controls.Add(corners[0], 1, 0);
-			editPage = new MediaTabPage(true, () => savedPreview?.Source, corners[1], inset, startRecordingButton, selectRegionButton, helpButton);
-			convertPage = new MediaTabPage(false, () => savedPreview?.Source, corners[2], inset, startRecordingButton, selectRegionButton, helpButton);
-			mcpPage = new McpTabPage(corners[3], inset, startRecordingButton, helpButton, DispatchDesktopCommand);
-			editPage.ExportStateChanged += mascot.ExportStateChanged;
-			editPage.ExportCompleted += mascot.Celebrate;
-			convertPage.ExportStateChanged += mascot.ExportStateChanged;
-			convertPage.ExportCompleted += mascot.Celebrate;
+			MediaTabPage CreateMediaPage(WorkspaceTab mode, Panel corner)
+			{
+				var page = new MediaTabPage(mode, () => savedPreview?.Source, corner, inset, startRecordingButton, selectRegionButton, helpButton);
+				page.ExportStateChanged += mascot.ExportStateChanged;
+				page.ExportCompleted += mascot.Celebrate;
+				return page;
+			}
+			editPage = CreateMediaPage(WorkspaceTab.Editing, corners[1]);
+			convertPage = CreateMediaPage(WorkspaceTab.Conversion, corners[2]);
+			compressPage = CreateMediaPage(WorkspaceTab.Compression, corners[3]);
+			mcpPage = new McpTabPage(corners[4], inset, startRecordingButton, helpButton, DispatchDesktopCommand);
 			mcpPage.ConversionChanged += mascot.ExportStateChanged;
 			mcpPage.ExportCompleted += mascot.Celebrate;
 			mcpPage.RunningChanged += mascot.SetAiEnabled;
-			var pages = new TabPage[] { recording, editPage, convertPage, mcpPage };
+			var pages = new TabPage[] { recording, editPage, convertPage, compressPage, mcpPage };
 			foreach (var page in pages) page.Font = Font;
 			tabs.TabPages.AddRange(pages);
 			ClientSize = pageSize + (tabs.Size - tabs.DisplayRectangle.Size);
 			Controls.Add(tabs);
 			// The tab strip's bottom edge is where Windows paints the page divider.
 			int headerHeight = tabs.GetTabRect(0).Bottom;
-			var repositoryButton = new Button {
+			var repositoryButton = new RepositoryButton {
 				Name = "repositoryButton", AccessibleName = "打开 PalGIF 的 GitHub 仓库",
 				Size = new Size(headerHeight + inset.Width, headerHeight), Anchor = AnchorStyles.Top | AnchorStyles.Right,
-				BackgroundImage = new Bitmap(typeof(MainForm), "GitHubMark.png"),
-				BackgroundImageLayout = ImageLayout.Zoom, Cursor = Cursors.Hand,
-				FlatStyle = FlatStyle.Flat, BackColor = Color.Transparent, UseVisualStyleBackColor = false
+				Image = new Bitmap(typeof(MainForm), "GitHubMark.png"), Cursor = Cursors.Hand
 			};
-			repositoryButton.FlatAppearance.BorderSize = 0;
-			repositoryButton.FlatAppearance.MouseOverBackColor = Color.Transparent;
-			repositoryButton.FlatAppearance.MouseDownBackColor = Color.Transparent;
 			shortcutHints.SetToolTip(repositoryButton, "GitHub 项目主页\n" + RepositoryUrl);
 			repositoryButton.Click += OpenRepository;
-			repositoryButton.Disposed += (s,e) => repositoryButton.BackgroundImage?.Dispose();
+			repositoryButton.Disposed += (s,e) => repositoryButton.Image?.Dispose();
 			Controls.Add(repositoryButton);
 			repositoryButton.Location = new Point(ClientSize.Width - inset.Width - repositoryButton.Width, 0);
 			repositoryButton.BringToFront();
@@ -455,7 +470,7 @@ namespace PalGIF.UI
 			base.OnFormClosing(e);
 			if (e.Cancel) return;
 			var save = session == null ? Task.CompletedTask : finishing ?? StopFromWindow();
-			var pending = Task.WhenAll(save, editPage.Pending, convertPage.Pending, mcpPage.StopServiceAsync());
+			var pending = Task.WhenAll(save, editPage.Pending, convertPage.Pending, compressPage.Pending, mcpPage.StopServiceAsync());
 			if (!pending.IsCompleted)
 			{
 				e.Cancel = true;
@@ -463,6 +478,7 @@ namespace PalGIF.UI
 				Enabled = false;
 				editPage.Cancel();
 				convertPage.Cancel();
+				compressPage.Cancel();
 				try { await pending; }
 				catch when (save.IsFaulted) { /* The stop caller reports the error. */ }
 				BeginInvoke(new Action(Close));
@@ -545,10 +561,10 @@ namespace PalGIF.UI
 
 		private void ShowHelpClicked(object sender, EventArgs e)
 		{
-			ShowHelp(HelpTopic.Recording);
+			ShowHelp(WorkspaceTab.Recording);
 		}
 
-		internal void ShowHelp(HelpTopic topic)
+		internal void ShowHelp(WorkspaceTab topic)
 		{
 			using (var dialog = new HelpDialog(topic) { Icon = this.Icon })
 			{

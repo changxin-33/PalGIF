@@ -19,6 +19,12 @@ namespace PalGIF.Media
 				using (var audio = audioPath == null ? null : new SourceReader(audioPath))
 				using (var output = MediaFactory.CreateSinkWriterFromURL(path, null, null))
 				{
+					// The audio source may be the original MP4. Don't buffer its video track.
+					if (audio != null)
+					{
+						audio.SetStreamSelection(SourceReaderIndex.AllStreams, false);
+						audio.SetStreamSelection(SourceReaderIndex.FirstAudioStream, true);
+					}
 					int videoStream = AddTrack(output, video, SourceReaderIndex.FirstVideoStream);
 					int audioStream = audio == null ? -1 : AddTrack(output, audio, SourceReaderIndex.FirstAudioStream);
 					output.BeginWriting();

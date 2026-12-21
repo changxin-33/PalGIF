@@ -6,6 +6,20 @@ namespace PalGIF.Interop
 {
 	public class NativeMethods
 	{
+		[DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+		private static extern int SHParseDisplayName(string path, IntPtr context, out IntPtr item, uint attributes, IntPtr result);
+
+		[DllImport("shell32.dll", ExactSpelling = true)]
+		private static extern int SHOpenFolderAndSelectItems(IntPtr item, uint count, IntPtr children, uint flags);
+
+		internal static bool SelectFileInExplorer(string path)
+		{
+			if (SHParseDisplayName(path, IntPtr.Zero, out var item, 0, IntPtr.Zero) < 0) return false;
+			// With zero children, the shell opens the item's parent and selects the item.
+			try { return SHOpenFolderAndSelectItems(item, 0, IntPtr.Zero, 0) >= 0; }
+			finally { Marshal.FreeCoTaskMem(item); }
+		}
+
 		[DllImport("dwmapi.dll")]
 		internal static extern int DwmFlush();
 
@@ -72,7 +86,7 @@ namespace PalGIF.Interop
 		public static extern IntPtr ChildWindowFromPointEx(IntPtr pHwnd, NativeMethods.LPPOINT pt, uint uFlgs);
 
 		[DllImport("user32.dll")]
-		public static extern int SendMessage(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam);
+		public static extern IntPtr SendMessage(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam);
 
 		[DllImport("user32.dll")]
 		public static extern bool ScreenToClient(IntPtr hWnd, ref NativeMethods.LPPOINT lpPoint);

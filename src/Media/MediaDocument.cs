@@ -24,6 +24,7 @@ namespace PalGIF.Media
 		internal MediaSource Source { get; private set; }
 		private string FilePath => Source.FilePath;
 		internal Size Size { get; private set; }
+		internal long SourceBytes { get; private set; }
 		internal long DurationMs { get; private set; }
 		internal long DurationTicks { get; private set; }
 		internal bool IsGif => frameEnds != null;
@@ -37,7 +38,7 @@ namespace PalGIF.Media
 
 		internal static async Task<MediaDocument> OpenSource(MediaSource source)
 		{
-			var doc = new MediaDocument { Source = source };
+			var doc = new MediaDocument { Source = source, SourceBytes = source.Length };
 			string extension = Path.GetExtension(source.FileName);
 			if (string.Equals(extension, ".gif", StringComparison.OrdinalIgnoreCase))
 			{
@@ -85,7 +86,7 @@ namespace PalGIF.Media
 			return doc;
 		}
 
-		private int GifIndex(long position)
+		internal int GifIndex(long position)
 		{
 			int found = Array.BinarySearch(frameEnds, position + 1);
 			return Math.Min(frameEnds.Length - 1, found < 0 ? ~found : found);
@@ -101,15 +102,26 @@ namespace PalGIF.Media
 			return boundaries;
 		}
 
+		private Size PreviewSize()
+		{
+			double ratio = Math.Min(1, Math.Min(350d / Size.Width, 160d / Size.Height));
+			return new Size(Math.Max(1,(int)(Size.Width*ratio)), Math.Max(1,(int)(Size.Height*ratio)));
+		}
+
+		internal IFramePreview CreatePreviewReader(CancellationToken token)
+		{
+			if (IsGif) return new GifPreviewReader(this, PreviewSize(), frameEnds.Length, token);
+			return VideoFrameReader.CreatePreview(FilePath, PreviewSize(), rotation);
+		}
+
 		internal Bitmap Preview(long ticks, CancellationToken token)
 		{
 			ticks = Math.Max(0, Math.Min(ticks, DurationTicks - 1));
 			long position = ticks / TimeSpan.TicksPerMillisecond;
-			double ratio = Math.Min(1, Math.Min(350d / Size.Width, 160d / Size.Height));
-			var size = new Size(Math.Max(1,(int)(Size.Width*ratio)), Math.Max(1,(int)(Size.Height*ratio)));
+			var size = PreviewSize();
 			if (!IsGif)
 			{
-				using (var video = new VideoFrameReader(FilePath, position, rotation))
+				using (var video = VideoFrameReader.CreatePreview(FilePath, size, rotation))
 					return video.AtTicks(ticks, size, token);
 			}
 			using (var stream = Source.OpenRead())
@@ -117,7 +129,7 @@ namespace PalGIF.Media
 				return GifFrame(image, GifIndex(position), size, false);
 		}
 
-		private static Bitmap GifFrame(Image image, int index, Size size, bool opaque)
+		internal static Bitmap GifFrame(Image image, int index, Size size, bool opaque)
 		{
 			image.SelectActiveFrame(FrameDimension.Time, index);
 			var bitmap = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppArgb);
@@ -135,8 +147,8 @@ namespace PalGIF.Media
 		}
 
 		// All export work runs on a worker thread, including lazy GIF frame enumeration.
-		internal async Task Export(string destination, long startTicks, long endTicks, int percent, int fps, int bitrate,
-			CancellationToken token, IProgress<int> progress, bool overwrite = true)
+		internal async Task<bool> Export(string destination, long startTicks, long endTicks, int percent, int fps, int bitrate,
+			CancellationToken token, IProgress<int> progress, bool overwrite = true, CompressionPreset compression = null)
 		{
 			if (startTicks < 0 || endTicks > DurationTicks || endTicks <= startTicks) throw new ArgumentException("结束时间须晚于开始时间，并在素材时长以内。");
 			long start = startTicks / TimeSpan.TicksPerMillisecond;
@@ -149,6 +161,8 @@ namespace PalGIF.Media
 			bool gifOutput = string.Equals(Path.GetExtension(destination), ".gif", StringComparison.OrdinalIgnoreCase);
 			if (!gifOutput && !string.Equals(Path.GetExtension(destination), ".mp4", StringComparison.OrdinalIgnoreCase))
 				throw new ArgumentException("输出格式须为 GIF 或 MP4。");
+			if (compression != null && (gifOutput != IsGif || startTicks != 0 || endTicks != DurationTicks))
+				throw new ArgumentException("压缩时须保留原格式和完整时长。");
 			bool replace = overwrite && File.Exists(destination);
 			string temp = Path.Combine(Path.GetDirectoryName(destination), ".palgif-" + Guid.NewGuid().ToString("N") + Path.GetExtension(destination));
 			var size = new Size(Math.Max(1, Size.Width * percent / 100), Math.Max(1, Size.Height * percent / 100));
@@ -156,20 +170,24 @@ namespace PalGIF.Media
 			try
 			{
 				if (gifOutput)
-					WriteGif(temp, start, end, size, fps, token, progress);
+					WriteGif(temp, start, end, size, fps, token, progress, compression);
 				else if (IsGif)
 					GifToVideo(temp, start, end, size, bitrate, token, progress);
 				else
-					await EditVideo(temp, startTicks, endTicks, size, bitrate, token, progress);
+					await EditVideo(temp, startTicks, endTicks, size, bitrate, token, progress, compression);
 				token.ThrowIfCancellationRequested();
+				// Leave any existing destination intact when re-encoding saves no space.
+				if (compression != null && new FileInfo(temp).Length >= SourceBytes) return false;
 				if (replace && File.Exists(destination)) File.Replace(temp, destination, null);
 				else File.Move(temp, destination);
 				progress?.Report(100);
+				return true;
 			}
 			finally { if (File.Exists(temp)) File.Delete(temp); }
 		}
 
-		private void WriteGif(string path, long start, long end, Size size, int fps, CancellationToken token, IProgress<int> progress)
+		private void WriteGif(string path, long start, long end, Size size, int fps, CancellationToken token, IProgress<int> progress,
+			CompressionPreset compression)
 		{
 			var times = FrameTimes(start, end, fps);
 			using (var stream = IsGif ? Source.OpenRead() : null)
@@ -179,6 +197,11 @@ namespace PalGIF.Media
 			{
 				var frames = GifFrames(image, video, times, size, start, end, token, progress);
 				var config = new AnimatedGifConfiguration(frames, FrameDelays(times, start, end)) { AnimationMode = loop };
+				if (compression != null)
+				{
+					config.Quantizer = OptimizedPaletteQuantizer.Wu(compression.GifColors);
+					config.DeltaTolerance = compression.DeltaTolerance;
+				}
 				GifEncoder.EncodeAnimation(config, output);
 			}
 		}
@@ -266,20 +289,24 @@ namespace PalGIF.Media
 			}
 		}
 
-		private async Task EditVideo(string path, long startTicks, long endTicks, Size size, int bitrate, CancellationToken token, IProgress<int> progress)
+		private async Task EditVideo(string path, long startTicks, long endTicks, Size size, int bitrate, CancellationToken token,
+			IProgress<int> progress, CompressionPreset compression)
 		{
 			var source = await StorageFile.GetFileFromPathAsync(FilePath);
 			var original = await MediaEncodingProfile.CreateFromFileAsync(source);
 			var transcoder = new MediaTranscoder { TrimStartTime = TimeSpan.FromTicks(startTicks), AlwaysReencode = true };
 			if (endTicks < DurationTicks) transcoder.TrimStopTime = TimeSpan.FromTicks(endTicks);
 			var track = original.Video;
+			if (compression != null)
+				bitrate = compression.TargetKbps(SourceBytes, DurationMs, track.Bitrate, original.Audio?.Bitrate ?? 0);
+			bool copyAudio = compression != null && string.Equals(original.Audio?.Subtype, MediaEncodingSubtypes.Aac, StringComparison.OrdinalIgnoreCase);
 			// A transcoder can round a trim to a keyframe. Encode the selected presentation
 			// samples explicitly, with the first sample starting at zero in the new file.
 			string audio = null;
 			string encodedPath = Path.Combine(Path.GetDirectoryName(path), Guid.NewGuid().ToString("N") + ".mp4");
 			try
 			{
-				if (original.Audio != null)
+				if (original.Audio != null && !copyAudio)
 				{
 					var folder = await StorageFolder.GetFolderFromPathAsync(Path.GetDirectoryName(path));
 					var audioFile = await folder.CreateFileAsync(Guid.NewGuid().ToString("N") + ".m4a", CreationCollisionOption.FailIfExists);
@@ -308,7 +335,7 @@ namespace PalGIF.Media
 					}
 					writer.FinishAtTicks((last - first) * TimeSpan.TicksPerSecond / fps);
 				}
-				VideoClipMuxer.Write(path, encodedPath, audio, boundaries, first, last, startTicks, endTicks, token);
+				VideoClipMuxer.Write(path, encodedPath, copyAudio ? FilePath : audio, boundaries, first, last, startTicks, endTicks, token);
 			}
 			finally
 			{

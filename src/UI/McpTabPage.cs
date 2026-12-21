@@ -46,7 +46,7 @@ namespace PalGIF.UI
 			var help = ButtonStyle.CreateHelpButton(compact.Size);
 			help.Anchor = AnchorStyles.Right;
 			help.Margin = Padding.Empty;
-			help.Click += (s, e) => ((MainForm)FindForm()).ShowHelp(HelpTopic.Mcp);
+			help.Click += (s, e) => ((MainForm)FindForm()).ShowHelp(WorkspaceTab.Mcp);
 			layout.Controls.Add(heading, 0, 0);
 			layout.Controls.Add(help, 1, 0);
 

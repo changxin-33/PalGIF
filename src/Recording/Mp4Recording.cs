@@ -46,7 +46,7 @@ namespace PalGIF.Recording
 					output.Set(MediaTypeAttributeKeys.AvgBitrate, bitsPerSecond);
 					encoding.Set(RateControlMode, 0); // eAVEncCommonRateControlMode_CBR
 					encoding.Set(MeanBitrate, bitsPerSecond);
-					// Limit per-thread frame buffers in the 32-bit recorder, especially at 4K.
+					// Limit per-thread frame buffers, especially at 4K.
 					encoding.Set(WorkerThreads, 2);
 					this.writer.AddStream(output, out this.stream);
 					input.Set(MediaTypeAttributeKeys.DefaultStride, this.frameSize.Width * 4);
